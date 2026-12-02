@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-02
+
 ### Added
 
 - fixtxt renames media files whose extension does not match their content (a PNG named `.jpg`, a Matroska video named `.mp4`, …) and points the song txt to the new name; in the web UI this is part of "Fix the file names in the song texts".
@@ -177,7 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Modules fixtxt, cleanup, check (`-k`), fixvideos (`-m`) and fixaudio (`-a`) with dry run (`-n`), one output folder and nothing deleted.
 - Release builds for Linux, Windows and macOS.
 
-[Unreleased]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.3.0...v0.3.1
