@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A UTF-8 song txt whose only non-ASCII characters are single Greek or Cyrillic letters inside Latin words (such as a Cyrillic "е" in romanized lyrics, or `ЯeaL`) is read as UTF-8 and fixed, instead of being left alone as a possible CP1252 file.
+
 ## [0.4.1] - 2026-11-25
 
 ### Fixed

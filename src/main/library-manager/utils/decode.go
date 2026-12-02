@@ -382,11 +382,12 @@ func decodeLatin1(raw []byte) string {
 //
 // evidence are all other sequences, which are real UTF-8 in practice: runs of adjacent
 // sequences (words in Cyrillic, Greek, CJK, ...), leads 0xC2-0xC5 (Latin-1 and Latin
-// Extended-A characters, including the "Ã¤" mojibake), 0xE2 sequences (’ “ ” – … €) and
-// 4-byte sequences (emoji).
+// Extended-A characters, including the "Ã¤" mojibake), 0xE2 sequences (’ “ ” – … €),
+// 4-byte sequences (emoji) and a Greek or Cyrillic letter inside a Latin word (see
+// utf8Seq.inWord: a look-alike such as Cyrillic "е" in "tеi", which CP1252 would read as "tÐµi").
 func classifyUTF8Sequences(raw []byte) (accidental, evidence int) {
 	for _, s := range utf8Sequences(raw) {
-		if s.isolated && s.accidentalIn(false) {
+		if s.isolated && !s.inWord && s.accidentalIn(false) {
 			accidental++
 		} else {
 			evidence++
@@ -422,6 +423,37 @@ type utf8Seq struct {
 	size     int
 	isolated bool // ASCII (or the start/end of the data) on both sides
 	clean    bool // ASCII, the start/end of the data or another valid sequence on both sides
+	// inWord: an isolated Greek or Cyrillic letter with an ASCII letter on at least one
+	// side, whose second byte is no CP1252 punctuation that follows a letter in Latin text
+	// (cp1252InWordPunct). Read as CP1252 it would be a capital accented letter followed by
+	// a symbol inside a word ("tÐµi"), which ordinary text does not produce.
+	inWord bool
+}
+
+// cp1252InWordPunct are the UTF-8 continuation bytes whose CP1252 character may follow a
+// letter in ordinary text: quotes and apostrophes ("JOSÉ’s" is C9 92), dashes, the ellipsis
+// ("ß…"), guillemets, NBSP, soft hyphen, middle dot, acute accent and ™ ® ©.
+var cp1252InWordPunct = [64]bool{
+	0x82 - 0x80: true, 0x84 - 0x80: true, 0x85 - 0x80: true, 0x8B - 0x80: true,
+	0x91 - 0x80: true, 0x92 - 0x80: true, 0x93 - 0x80: true, 0x94 - 0x80: true,
+	0x96 - 0x80: true, 0x97 - 0x80: true, 0x99 - 0x80: true, 0x9B - 0x80: true,
+	0xA0 - 0x80: true, 0xA9 - 0x80: true, 0xAB - 0x80: true, 0xAD - 0x80: true,
+	0xAE - 0x80: true, 0xB4 - 0x80: true, 0xB7 - 0x80: true, 0xBB - 0x80: true,
+}
+
+// greekOrCyrillicInWord reports whether the 2-byte sequence raw[i:i+2] is a Greek or
+// Cyrillic letter next to an ASCII letter (see utf8Seq.inWord).
+func greekOrCyrillicInWord(raw []byte, i int) bool {
+	r, _ := utf8.DecodeRune(raw[i:])
+	if !unicode.IsLetter(r) || !unicode.In(r, unicode.Greek, unicode.Cyrillic) ||
+		cp1252InWordPunct[raw[i+1]-0x80] {
+		return false
+	}
+	return (i > 0 && isASCIILetter(raw[i-1])) || (i+2 < len(raw) && isASCIILetter(raw[i+2]))
+}
+
+func isASCIILetter(b byte) bool {
+	return b|0x20 >= 'a' && b|0x20 <= 'z'
 }
 
 // accidentalIn reports whether the sequence is of a kind that text in a single-byte codec
@@ -449,11 +481,13 @@ func utf8Sequences(raw []byte) []utf8Seq {
 		end := i + size
 		before := i == 0 || raw[i-1] < 0x80
 		after := end == len(raw) || raw[end] < 0x80
+		isolated := before && after
 		seqs = append(seqs, utf8Seq{
 			lead:     raw[i],
 			size:     size,
-			isolated: before && after,
+			isolated: isolated,
 			clean:    (before || prevEnd == i) && (after || seqSize(raw, end) > 0),
+			inWord:   isolated && size == 2 && greekOrCyrillicInWord(raw, i),
 		})
 		prevEnd = end
 		i = end
