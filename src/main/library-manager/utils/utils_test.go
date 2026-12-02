@@ -425,6 +425,8 @@ func TestMediaFileTypes(t *testing.T) {
 		{"song.MKA", true, false, false}, // Matroska audio
 		{"song.mka.part", false, false, false},
 		{"clip.mkv", false, true, false},
+		{"clip.DivX", false, true, false},
+		{"clip.ts", false, true, false},
 		{"song.opus", true, false, false},
 		{"cover.webp", false, false, true},
 		{"cover.JFIF", false, false, true},

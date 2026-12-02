@@ -37,7 +37,8 @@ type module struct {
 // fixvideos, fixaudio. check reports on the songs as fixtxt and cleanup left them, and
 // with -move-broken removes broken songs before the slow re-encoding modules run. The
 // media modules share cache (nil = none).
-func moduleList(fixTxt, cleanupOn, checkOn, videos, audio bool, checkOpts check.Options, cache *mediacache.Cache) []module {
+func moduleList(fixTxt, cleanupOn, checkOn, videos, audio bool, checkOpts check.Options, audioOpts fixaudio.Options, cache *mediacache.Cache) []module {
+	audioOpts.Cache = cache
 	checkOpts.Cache = cache
 	return []module{
 		{"fixtxt", fixTxt, fixtxt.Run},
@@ -47,7 +48,7 @@ func moduleList(fixTxt, cleanupOn, checkOn, videos, audio bool, checkOpts check.
 			return fixvideos.RunWith(cfg, ops, fixvideos.Options{Cache: cache})
 		}},
 		{"fixaudio", audio, func(cfg config.Config, ops *fsops.Ops) error {
-			return fixaudio.RunWith(cfg, ops, fixaudio.Options{Cache: cache})
+			return fixaudio.RunWith(cfg, ops, audioOpts)
 		}},
 	}
 }
@@ -90,6 +91,7 @@ func run() int {
 	moveBroken := flag.Bool("move-broken", false, "With -k: move songs with errors to invalid/")
 	runFixVideos := flag.Bool("m", false, "Run the video-fixing and re-encoding module")
 	runFixAudio := flag.Bool("a", false, "Run the audio-fixing and re-encoding module")
+	moveBadAudio := flag.Bool("move-bad-audio", true, "With -a: move songs whose audio is unreadable or damaged (loud clicks) to invalid/ (disable with -move-bad-audio=false)")
 	noCache := flag.Bool("no-cache", false, "Probe every media file again: neither read nor write the media cache ("+mediacache.FileName+" in -s)")
 	logLevel := flag.String("v", "info", "Log level (debug, info, warn, error)")
 	flag.Usage = func() {
@@ -108,6 +110,9 @@ func run() int {
 
 	if (*deepCheck || *moveBroken) && !*runCheck {
 		return usageError(out, flag.Usage, "-deep and -move-broken only apply to the check module; add -k to run it.")
+	}
+	if flagSet("move-bad-audio") && !*runFixAudio {
+		return usageError(out, flag.Usage, "-move-bad-audio only applies to the audio module; add -a to run it.")
 	}
 
 	if !setLogLevel(out, *logLevel) {
@@ -142,7 +147,7 @@ func run() int {
 		}
 	}
 	modules := moduleList(*runFixTxt, *runCleanup, *runCheck, *runFixVideos, *runFixAudio,
-		check.Options{Deep: *deepCheck, MoveBroken: *moveBroken}, cache)
+		check.Options{Deep: *deepCheck, MoveBroken: *moveBroken}, fixaudio.Options{MoveBadAudio: *moveBadAudio}, cache)
 
 	moduleErrors := 0
 	for _, m := range modules {
@@ -161,4 +166,11 @@ func run() int {
 	log.Infof("Done%s: %d written, %d moved, %d replaced, %d backed up, %d removed, %d failed operations, %d failed modules",
 		plannedSuffix(cfg.DryRun), st.Written, st.Moved, st.Replaced, st.Copied, st.Removed, st.Failed, moduleErrors)
 	return exitStatus(st.Failed > 0 || moduleErrors > 0)
+}
+
+// flagSet reports whether the flag name was given on the command line.
+func flagSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }

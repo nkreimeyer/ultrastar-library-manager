@@ -336,8 +336,18 @@ func buildFFmpegArgs(input, output string, pl encodePlan) []string {
 	}
 
 	args = append(args, markerArgs(output)...)
+	args = append(args, outputFormat(output)...)
 	// The output file already exists (created by fsops.TempFileNear), hence -y.
 	return append(args, "-y", filepath.Clean(output))
+}
+
+// outputFormat returns the "-f" ffmpeg needs for output: none where it picks the muxer
+// from the extension, "avi" for ".divx", which it does not know.
+func outputFormat(output string) []string {
+	if strings.EqualFold(filepath.Ext(output), ".divx") {
+		return []string{"-f", "avi"}
+	}
+	return nil
 }
 
 // scaleFilter fits the video within maxWidth x maxHeight keeping its aspect ratio (it is

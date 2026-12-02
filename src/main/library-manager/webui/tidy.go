@@ -33,6 +33,7 @@ type tidyOptions struct {
 	Broken    bool `json:"broken"`    // dedupe: songs with errors to invalid/ (without it they stay and are listed)
 	Dedupe    bool `json:"dedupe"`    // dedupe: duplicates to duplicates/
 	Audio     bool `json:"audio"`     // fixaudio
+	BadAudio  bool `json:"badAudio"`  // fixaudio: songs with unusable audio to invalid/ (only with Audio)
 	Video     bool `json:"video"`     // fixvideos
 }
 
@@ -218,7 +219,7 @@ func (r *stepRun) run() ([]stepResult, error) {
 		case stepText:
 			log.Infof("Fixing song texts")
 			err = fixtxt.RunWith(modCfg, r.ops, fixtxt.Options{
-				Encoding: t.UTF8, FileTags: t.FileTags, FillTags: t.FillTags, DuplicateTxts: t.Leftovers, MoveBroken: t.Folders,
+				Encoding: t.UTF8, FileTags: t.FileTags, FillTags: t.FillTags, DuplicateTxts: t.Leftovers, MoveBroken: t.Folders, Extensions: t.FileTags,
 				Ctx: r.ctx, Progress: progress(stepText),
 			})
 		case stepCleanup:
@@ -235,7 +236,7 @@ func (r *stepRun) run() ([]stepResult, error) {
 			err = fixvideos.RunWith(modCfg, r.ops, fixvideos.Options{Ctx: r.ctx, Progress: progress(stepVideo), Cache: cache})
 		case stepAudio:
 			log.Infof("Evening out the audio volume")
-			err = fixaudio.RunWith(modCfg, r.ops, fixaudio.Options{Ctx: r.ctx, Progress: progress(stepAudio), Cache: cache})
+			err = fixaudio.RunWith(modCfg, r.ops, fixaudio.Options{Ctx: r.ctx, Progress: progress(stepAudio), Cache: cache, MoveBadAudio: r.tidy.BadAudio})
 		}
 		res := stepResult{Step: step, Stats: r.ops.Stats().Sub(before)}
 		if (step == stepText || step == stepCleanup) && dry && r.onText != nil && err == nil {

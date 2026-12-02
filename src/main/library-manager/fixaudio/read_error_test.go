@@ -61,7 +61,7 @@ func TestEncodeReadErrorKeepsOriginal(t *testing.T) {
 			"for a; do out=\"$a\"; done\nprintf 'partial' > \"$out\"\n" +
 			"echo '[in#0/mp3 @ 0x1] Error during demuxing: Input/output error' >&2\nexit 0\n",
 	})
-	p.processFile(dir, "song.mp3")
+	p.processFile(dir, "song.mp3", false)
 	assertKept(t, p, dir, []byte("original audio"))
 }
 
@@ -90,7 +90,7 @@ func TestShortEncodeKeepsOriginal(t *testing.T) {
 			"  if [ $i -eq $n ]; then set -- \"$@\" -t 1 \"$a\"; else set -- \"$@\" \"$a\"; fi\ndone\n" +
 			"exec '" + ffmpegPath + "' \"$@\"\n",
 	})
-	p.processFile(dir, "song.mp3")
+	p.processFile(dir, "song.mp3", false)
 	assertKept(t, p, dir, before)
 }
 
@@ -109,7 +109,7 @@ func TestCheckEncoded(t *testing.T) {
 	testutil.WriteFile(t, zero, "")
 	garbage := filepath.Join(dir, "garbage.wav")
 	testutil.WriteFile(t, garbage, strings.Repeat("garbage", 100))
-	_, decoded, _, err := measurePeakResult(three, false)
+	_, decoded, _, _, err := measurePeakResult(three, false)
 	if err != nil || decoded < 2.9 || decoded > 3.1 {
 		t.Fatalf("measurePeakResult: decoded %v, %v; want 3 s", decoded, err)
 	}
@@ -184,7 +184,7 @@ func TestTruncatedDownloadIsNormalized(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := &processor{cfg: cfg, ops: ops, journal: j, ctx: context.Background()}
-			p.processFile(dir, name)
+			p.processFile(dir, name, false)
 			if st := ops.Stats(); st.Failed != 0 || st.Replaced != 1 {
 				t.Errorf("Stats = %+v, want the file normalized", st)
 			}

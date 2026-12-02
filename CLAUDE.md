@@ -52,7 +52,10 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
   utils/txt.go                header tags, song-txt lookup, file references, FileTags/IsFileTag (the seven tags naming files)
   utils/folders.go            song folder discovery (GetAllSongFolders), IsNoiseEntry (hidden, @eaDir, planned dry-run
                               move: no song content)
-  utils/utils.go              media type checks, non-UTF-8 media names
+  utils/utils.go              media type checks (IsVideoFile includes .divx = AVI and .ts = MPEG-TS; fixvideos writes
+                              a stream-copied .divx with -f avi, outputFormat), non-UTF-8 media names
+  utils/sniff.go              ContentExt: the extension a media/image file's first bytes call for (same kind only;
+                              WAV only for PCM/float), ReadHead; used by fixtxt's fixExtensions
   utils/language.go           #LANGUAGE names -> codes: LanguageCodes (prefix table languagePrefixes, first match
                               wins, empty code = stop; whole words notLanguageNames); used by DecodeTxt's
                               CP1250 choice
@@ -65,8 +68,11 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
   utils/image.go              image headers (JPEG/PNG/GIF via stdlib, own BMP/WebP readers), cover/background choice
   songtxt/                    UltraStar txt parser (tags, notes, breaks, duets, RELATIVE, B lines, BeatToMs); pure;
                               the shared rules: IsBodyLine (end of header), LineSpans (line numbering), IsDuet
-  fixtxt/                     dedupe song txts, decode → UTF-8, fix the seven file tags (utils.FileTags), fill #ARTIST/#TITLE from the folder name;
-                              RunWith(Options{Encoding, FileTags, FillTags, DuplicateTxts, MoveBroken, Ctx, Progress}) (Run = all on);
+  fixtxt/                     dedupe song txts, decode → UTF-8, fix the seven file tags (utils.FileTags), fill #ARTIST/#TITLE from the folder name,
+                              rename referenced media whose extension does not fit their content (fixExtensions: after the
+                              txt is written, MoveTo + FileReferenceReplacement, renamed back if the txt write fails);
+                              RunWith(Options{Encoding, FileTags, FillTags, DuplicateTxts, MoveBroken, Extensions, Ctx, Progress}) (Run = all on;
+                              the UI's fileTags sets Extensions);
                               with Encoding off a txt that is not UTF-8 is never written (every write is UTF-8)
   cleanup/                    move unreferenced files to extra-files/, near-empty folders to invalid/;
                               RunWith(Options{LeftoverFiles, BrokenFolders, Ctx, Progress})
@@ -180,7 +186,8 @@ cd ../../../test-assets && ./mybin -s songs -n     # dry run; outputs go to test
 
 Flags: `-s <songdir>` (required) · `-o <outdir>` (default `sanitizer-output/` next to the resolved `-s`) ·
 `-n` dry run · `-t` fixtxt (default **on**) · `-c` cleanup (default **on**) · `-k` check
-(`-deep`, `-move-broken` only with `-k`) · `-m` fixvideos · `-a` fixaudio · `-no-cache` · `-v <level>`.
+(`-deep`, `-move-broken` only with `-k`) · `-m` fixvideos · `-a` fixaudio (`-move-bad-audio`,
+default **on**, only with `-a`) · `-no-cache` · `-v <level>`.
 Order is always fixtxt → cleanup → check → fixvideos → fixaudio. Bool
 flags are turned off with `-t=false`; leftover arguments (`-t false`) are rejected. Exit codes:
 0 ok, 1 some operation failed, 2 usage error. See README.md for user-facing details.
@@ -296,7 +303,10 @@ Same exit codes and leftover-argument rule.
   accident uses the same codec choice (`fallbackCodec`), and the CP1250 artefact check
   (`looksLikeCP1250`) applies to every untagged CP1252 reading. A literal U+FFFD (EF BF BD) in a
   txt read with a single-byte codec is a Problem (`keepReplacementChars`: a rewrite would turn it
-  into "ï¿½"). A repeated `#ENCODING` resolves to its last occurrence. Names that only start like one of those
+  into "ï¿½"). An isolated Greek or Cyrillic letter next to an ASCII letter (`utf8Seq.inWord`) is UTF-8
+  evidence, not an accidental pair, unless its second byte is CP1252 punctuation that follows a
+  letter (`cp1252InWordPunct`: quotes, dashes, `…`, NBSP, …); it catches look-alikes such as
+  Cyrillic "е" in romanized lyrics. A repeated `#ENCODING` resolves to its last occurrence. Names that only start like one of those
   languages have stop entries and keep CP1252 (Romani, Romansh, Romaji, Roma, Polka, Polari,
   Polynesian, Hunsrik, Rumba, …).
 - fsops: a move across file systems (`isCrossDevice`: EXDEV, on Windows also
@@ -491,7 +501,7 @@ Same exit codes and leftover-argument rule.
   at Open disables the cache for the same reason, and so does a tool that is found but whose
   `-version` run fails, with a warning; a missing tool still counts as version ""). Kinds carry a version (`probe/1`,
   `check.media/2` (probe result incl. measured duration, or the error message),
-  `check.decode/1` (`-deep`), `fixaudio.peak/2` (with the decoded length), `fixvideos.packets/2` (`V:0`)): a change in how a
+  `check.decode/1` (`-deep`), `fixaudio.peak/3` (with the decoded length and the decoder-damage flag; the highest of the per-graph peaks), `fixvideos.packets/2` (`V:0`)): a change in how a
   result is computed bumps the kind. `mediacache.Probe` caches successes (with `Log`) and
   `*mediatools.ProbeError` (rebuilt with a plain `Err` of the same message); never
   `ErrNotRun`, ctx errors, parse errors, tool failures or stopped runs. A failure is only
@@ -663,6 +673,24 @@ Still open (roadmap items):
 - check: `check_report.*` is regenerated each run, so moves done by `-move-broken` are only
   in that run's report and the log (an undo journal is in item 4).
 - check: an empty folder inside a category is reported as `no-song-txt` (error).
+- fixaudio: ffmpeg rebuilds the filter graph when damaged frames change the decoded format, and
+  astats prints one peak per graph: `parsePeakLevel` takes the highest. A peak above
+  `maxPlausiblePeakDB` (+6 dBFS) whose measurement named decoder damage (`decoderDamage`) is
+  left unchanged with a warning (damaged mp3 frames decode to +30…+70 dBFS clicks); without
+  damage such a peak is real (float formats) and normalized. A cover whose dimensions ffprobe
+  cannot read and that is labelled png or mjpeg (an ID3 APIC "image/png" holding a JPEG) is read
+  with the other decoder (`coverDecoders`, `-c:v:N` before `-i`), copied unchanged and written
+  with the right label. A `.mp3` without an ID3 tag that starts mid-frame can be detected as
+  MPEG-PS (an `mp2` stream with 0 channels): probing fails with "unknown channel count".
+  `Options.MoveBadAudio` (CLI `-move-bad-audio`, default on, only with `-a`; UI tidy `badAudio`,
+  which does nothing without `audio`) moves a song folder to invalid/ (`MoveInto`, not journaled,
+  like fixtxt's MoveBroken) when its main audio (`songAudioFiles`: `#AUDIO`, else `#MP3`, never a
+  stem) is unusable: `mediatools.UnreadableFile`, an `audioFromProbe` error (no audio stream,
+  unknown channel count), or the damaged-frames peak above. The main audio is processed first,
+  so the song's other audio files stay untouched. Read/system errors never set a song aside.
+  An `.mp3` holding MP2 audio (`rawMP2`; the mp3 muxer accepts only mp3) is converted to MP3 at
+  `maxLossyBitrate`, also without a needed gain or downmix (and also when journaled as normalized
+  by an earlier version: then without gain); the result is an ordinary tagged mp3.
 - fixaudio drops cover attachments of `.mka` files (kept in `originals/`). Codecs it cannot
   re-encode as themselves (DTS, TrueHD, and HE-AAC/HE-AACv2, since ffmpeg's native aac
   encoder only writes AAC-LC) are skipped with a warning, so such files are not downmixed.
@@ -670,7 +698,7 @@ Still open (roadmap items):
   a symlinked txt with a regular file; only fixtxt guards against it.
 - fixvideos: in a dry run, a re-encode that would come out larger is still planned as
   "re-encode + strip audio" (the real run falls back to a strip-only stream copy).
-- `-t` and `-c` are on by default.
+- `-t`, `-c` and (with `-a`) `-move-bad-audio` are on by default.
 - organize: a keeper whose target is an existing non-song folder in the library (e.g. an
   emptied category named exactly `A/Artist - Title`) stays in place until that folder is
   removed by hand. Empty category folders left in the sources are counted, not removed.

@@ -80,10 +80,11 @@ func IsAudioFile(filename string) bool {
 	return false
 }
 
-// IsVideoFile reports whether filename has a video file extension.
+// IsVideoFile reports whether filename has a video file extension (".divx" is AVI, ".ts"
+// MPEG transport stream).
 func IsVideoFile(filename string) bool {
 	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".mp4", ".mpeg", ".mpg", ".m4v", ".m2v", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm":
+	case ".mp4", ".mpeg", ".mpg", ".m4v", ".m2v", ".avi", ".divx", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".ts":
 		return true
 	}
 	return false

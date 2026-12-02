@@ -61,6 +61,7 @@ library-manager export -l <library> [-o <out> | -csv <file>] [flags]   # see "Ex
 | `-move-broken` | off | With `-k`: move songs with errors to `invalid/` |
 | `-m` | off | Video module (re-encoding) |
 | `-a` | off | Audio module (stereo downmix, normalization) |
+| `-move-bad-audio` | on | With `-a`: move songs whose audio cannot be read or is damaged (loud clicks) to `invalid/`; turn off with `-move-bad-audio=false` |
 | `-no-cache` | off | Probe every media file again: neither read nor write the media cache (see "Media cache") |
 | `-v <level>` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 
@@ -68,7 +69,7 @@ library-manager export -l <library> [-o <out> | -csv <file>] [flags]   # see "Ex
 `-t false` is rejected because it would stop flag parsing. Modules run in the order
 fixtxt → cleanup → check → video → audio. Exit codes: `0` success, `1` some operations
 failed (see the log and the summary line), `2` invalid command line (also `-deep` or
-`-move-broken` without `-k`). Broken songs found by `-k` are findings, not failed
+`-move-broken` without `-k`, and `-move-bad-audio` without `-a`). Broken songs found by `-k` are findings, not failed
 operations: they do not change the exit code.
 
 > **The tool modifies your library in place.** Run it with `-n` first and keep a backup.
@@ -131,6 +132,12 @@ it. A library root that is itself a song folder gets no cache.
     background are told apart by file name hints (`[CO]`, `[BG]`, the words `cover`,
     `background`, `bg`, unless they are part of the song's name) and then by shape (square
     within 5 % = cover); JPEG, PNG, GIF, BMP and WebP headers are read
+  - renames a file a tag names when its extension does not match its content (a PNG named
+    `.jpg` becomes `.png`, a Matroska video named `.mp4` becomes `.mkv`) and updates the tag;
+    the content is recognised from the first bytes (no ffmpeg needed). Only to an extension
+    of the same kind (audio, video, image); unknown or damaged content, a taken name, a
+    symbolic link or a file another txt names are left alone. A WAV that wraps MP3 audio
+    keeps its `.mp3`
   - spells existing `#VOCALS`/`#INSTRUMENTAL` values exactly like the file on disk when
     they differ only in case or Unicode normalization (`vocals.MP3` -> `Vocals.mp3`); stems
     are never chosen, added or removed
@@ -197,9 +204,15 @@ it. A library root that is itself a song folder gets no cache.
   copied to `originals/` first. Normalized files are tagged (`SANITIZER_NORMALIZED`) and
   recorded in `media-journal.txt`, and they are not normalized again on later runs. WAV, raw
   AAC and `.m4a` files get no tag (for `.m4a` the tag would drop the cover and the iTunes
-  tags), so the journal is their only record: keep it.
+  tags), so the journal is their only record: keep it. An `.mp3` that holds MP2 (MPEG
+  Layer II) audio is converted to MP3 at 320 kbit/s, also when its volume needs no change.
   `#VOCALS`/`#INSTRUMENTAL` stems are left alone so their mix balance is kept, and so are
-  symbolic links to audio files
+  symbolic links to audio files.
+  A song whose main audio (`#AUDIO`, else `#MP3`) is unusable is moved to `invalid/`
+  (`-move-bad-audio`, on by default): ffprobe cannot read the file or finds no usable audio
+  stream, or damaged frames decode to loud clicks (a peak far above full scale). A read error
+  of the file system (a NAS dropping out) never sets a song aside. With
+  `-move-bad-audio=false` such songs stay and are logged
 
 ### Output folder layout
 

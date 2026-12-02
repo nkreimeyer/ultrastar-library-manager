@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestParseProbe(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
@@ -95,8 +96,8 @@ func TestEncodeArgs(t *testing.T) {
 			[][]string{{"-c:a", "pcm_s24le"}}, []string{"-b:a", "0:v?"}},
 		{"ogg audio only", "/s/a/song.ogg", audioInfo{Codec: "vorbis", Channels: 2, Bitrate: 192000},
 			[][]string{{"-c:a", "libvorbis"}, {"-b:a", "192000"}}, []string{"0:v?"}},
-		{"mp2 in an .MP3 file", "/s/a/song.MP3", audioInfo{Codec: "mp2", Channels: 2, Bitrate: 256000},
-			[][]string{{"-c:a", "mp2"}, {"-b:a", "256000"}}, []string{"-sample_fmt"}},
+		{"mp2 in an .MP3 file becomes mp3", "/s/a/song.MP3", audioInfo{Codec: "mp2", Channels: 2, Bitrate: 256000},
+			[][]string{{"-c:a", "libmp3lame"}, {"-b:a", "320000"}}, []string{"-sample_fmt"}},
 		{"ac3 in matroska keeps codec and bitrate", "/s/a/song.mka", audioInfo{Codec: "ac3", Channels: 6, SampleFmt: "fltp", Bitrate: 448000},
 			[][]string{{"-c:a", "ac3"}, {"-b:a", "320000"}, {"-metadata", "SANITIZER_NORMALIZED=-3.0dB"}}, []string{"-sample_fmt", "0:v?"}},
 		{"eac3", "/s/a/song.mka", audioInfo{Codec: "eac3", Channels: 2, Bitrate: 192000},

@@ -3,6 +3,8 @@ package webui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -82,5 +84,24 @@ func TestStepRunStopBetweenSteps(t *testing.T) {
 	steps, err := r.run()
 	if !errors.Is(err, context.Canceled) || len(steps) != 0 {
 		t.Errorf("steps %+v, err %v", steps, err)
+	}
+}
+
+// The tidy-up's badAudio option reaches the audio step: a song whose audio cannot be read
+// is set aside with it, and stays without it.
+func TestStepRunBadAudio(t *testing.T) {
+	testutil.RequireFFmpeg(t)
+	for _, on := range []bool{true, false} {
+		r, lib := newStepRun(t, &tidyOptions{Audio: true, BadAudio: on}, false)
+		song := filepath.Join(lib, "Z - Broken")
+		testutil.WriteFiles(t, song, map[string]string{"song.txt": "#ARTIST:Z\n#TITLE:Broken\n#MP3:a.mp3\n#BPM:100\n: 0 1 0 la\nE\n", "a.mp3": "not audio"})
+		steps, _ := r.run()
+		// The fixture's other songs have no real audio either: with the option they go too.
+		if len(steps) != 1 || steps[0].Step != stepAudio || (steps[0].Stats.Moved > 0) != on {
+			t.Errorf("badAudio %v: steps = %+v, want the audio step with moves %v", on, steps, on)
+		}
+		if _, err := os.Stat(song); (err == nil) == on {
+			t.Errorf("badAudio %v: song still in the library = %v", on, err == nil)
+		}
 	}
 }

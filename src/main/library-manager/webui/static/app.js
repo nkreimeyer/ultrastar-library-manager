@@ -121,7 +121,7 @@ const TIDY_GROUPS = [
     { key: "utf8", label: "Convert all song texts to UTF-8",
       hint: "Umlauts and other special letters then show up right in every karaoke program. A text whose encoding is not certain is left alone and listed in the report." },
     { key: "fileTags", label: "Fix the file names in the song texts",
-      hint: "Points #MP3, #VIDEO, #COVER and #BACKGROUND to the files that are really in the song folder. Song texts in an older encoding are only fixed together with the UTF-8 conversion." },
+      hint: "Points #MP3, #VIDEO, #COVER and #BACKGROUND to the files that are really in the song folder, and gives files whose ending does not match what they are the right one (a PNG named .jpg becomes .png). Song texts in an older encoding are only fixed together with the UTF-8 conversion." },
     { key: "fillTags", label: "Fill in a missing artist or title",
       hint: "Taken from a song folder named “Artist - Title”. Karaoke programs skip songs without them. Like the file names, this needs the UTF-8 conversion for song texts in an older encoding." },
   ] },
@@ -138,22 +138,28 @@ const TIDY_GROUPS = [
   { title: "Audio and video", media: true, options: [
     { key: "audio", label: "Even out the volume",
       hint: "Brings every song to the same peak level and mixes surround sound down to stereo. The original audio files are kept in the output folder." },
+    { key: "badAudio", label: "Set aside songs with unusable audio",
+      hint: "While evening out the volume: songs whose audio cannot be read or is damaged so that it plays loud clicks. Without this they stay where they are and are listed in the log." },
     { key: "video", label: "Convert videos",
       hint: "Re-encodes large videos and old formats to H.264 (at most 1080p) and removes audio tracks the song does not use. Saves a lot of space, but takes long and cannot be undone." },
   ] },
 ];
 
-const TIDY_DEFAULTS = { utf8: true, fileTags: true, fillTags: true, dedupe: true, broken: true, folders: true, leftovers: true, audio: true, video: false };
+const TIDY_DEFAULTS = { utf8: true, fileTags: true, fillTags: true, dedupe: true, broken: true, folders: true, leftovers: true, audio: true, badAudio: true, video: false };
+
+// Options that only change how another option works, and do nothing on their own.
+const TIDY_MODIFIERS = new Set(["badAudio"]);
 
 // What the steps of a finished run did, from their stats (a step's key is its name).
 const STEP_DONE = {
   text: (st) => [st.written && plural(st.written, "song text fixed", "song texts fixed"),
-    st.moved && plural(st.moved, "file or folder set aside", "files and folders set aside")],
+    st.moved && plural(st.moved, "file or folder renamed or set aside", "files and folders renamed or set aside")],
   cleanup: (st) => [st.moved && plural(st.moved, "leftover file or folder set aside", "leftover files and folders set aside")],
   songs: (st) => [st.moved && plural(st.moved, "song folder set aside", "song folders set aside")],
   // A conversion to another container is a rename (moved), one in place a replace.
   video: (st) => [st.replaced + st.moved && plural(st.replaced + st.moved, "video converted", "videos converted")],
-  audio: (st) => [st.replaced && plural(st.replaced, "audio file evened out", "audio files evened out")],
+  audio: (st) => [st.replaced && plural(st.replaced, "audio file evened out", "audio files evened out"),
+    st.moved && plural(st.moved, "song with unusable audio set aside", "songs with unusable audio set aside")],
 };
 
 // The phases of a check (a dry run) where the real run's words would alarm.
@@ -571,11 +577,11 @@ const mediaOK = () => !S.sys || S.sys.toolsOK;
 // tidyRequest returns the tidy-up options to send: the media options only with ffmpeg.
 function tidyRequest() {
   const t = { ...S.f.tidy };
-  if (!mediaOK()) t.audio = t.video = false;
+  if (!mediaOK()) t.audio = t.badAudio = t.video = false;
   return t;
 }
 
-const anyTidy = (t) => Object.keys(TIDY_DEFAULTS).some((k) => t[k]);
+const anyTidy = (t) => Object.keys(TIDY_DEFAULTS).some((k) => t[k] && !TIDY_MODIFIERS.has(k));
 
 // The per-task parts of the setup page and of the requests built from it. TASKS holds the
 // texts of the task list; SETUP what each task asks for and does:

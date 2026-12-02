@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- fixtxt renames media files whose extension does not match their content (a PNG named `.jpg`, a Matroska video named `.mp4`, …) and points the song txt to the new name; in the web UI this is part of "Fix the file names in the song texts".
+- The audio module sets aside songs whose audio cannot be read or is damaged (it plays loud clicks), moving them to `invalid/`: `-move-bad-audio` with `-a` (on by default) and "Set aside songs with unusable audio" in the web UI's tidy-up (checked by default).
+
 ### Fixed
 
+- `.divx` and `.ts` videos are recognised as videos: fixtxt no longer reports such songs as having no video, the video module converts them (a `.divx` that is only stream-copied stays an AVI), and organize counts their video when it picks the best duplicate.
+- Volume normalization no longer fails on `.mp3` files that hold MP2 (MPEG Layer II) audio: they are converted to 320 kbit/s MP3, also when their volume needs no change.
+- Volume normalization no longer fails on MP3s whose embedded cover is a JPEG labelled as PNG; the cover is kept and labelled correctly.
+- Volume normalization leaves MP3s with damaged frames unchanged, with a warning, instead of computing a gain from the clicks those frames decode to (which would have made the song nearly silent).
 - A UTF-8 song txt whose only non-ASCII characters are single Greek or Cyrillic letters inside Latin words (such as a Cyrillic "е" in romanized lyrics, or `ЯeaL`) is read as UTF-8 and fixed, instead of being left alone as a possible CP1252 file.
 
 ## [0.4.1] - 2026-11-25

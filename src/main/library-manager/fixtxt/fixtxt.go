@@ -130,13 +130,14 @@ type Options struct {
 	FillTags      bool                  // fill a missing #ARTIST/#TITLE from an obvious "Artist - Title" folder name
 	DuplicateTxts bool                  // move all but the newest song txt of a folder to extra-files/
 	MoveBroken    bool                  // move folders without a txt, without media or without a song txt to invalid/
+	Extensions    bool                  // rename referenced media whose extension does not fit their content (fixExtensions)
 	Ctx           context.Context       // nil = context.Background(); once done no further folder starts
 	Progress      func(done, total int) // per folder, may be nil
 }
 
 // DefaultOptions returns the options with every step on.
 func DefaultOptions() Options {
-	return Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true}
+	return Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true, Extensions: true}
 }
 
 // Run is RunWith with DefaultOptions.
@@ -304,6 +305,9 @@ func handleFolder(cfg config.Config, ops *fsops.Ops, col *collector, opts Option
 	// could not be read or decoded), they follow what was detected on disk.
 	hasCover, hasBackground := files.cover != "", files.background != ""
 	if final := updateTxtFile(cfg, ops, col, opts, folder, txtFile, files); final != nil {
+		if opts.Extensions {
+			final = fixExtensions(ops, folder, txtFile, final)
+		}
 		header := final[:headerLen(final)]
 		hasCover = tagNamesImage(folder, header, tagCover)
 		hasBackground = tagNamesImage(folder, header, tagBackground)
@@ -1001,4 +1005,99 @@ func getSongInfoFromTxtFile(lines []string) SongInfo {
 		Cover:      getTagValue(lines, tagCover),
 		Background: getTagValue(lines, tagBackground),
 	}
+}
+
+// fixExtensions renames the files the header of lines (the song txt's content after this
+// run) names in a file tag whose extension does not fit their content
+// (utils.ContentExt: a JPEG named .png, a Matroska video named .mp4, ...), and points the
+// tag to the new name in the same step. It returns the txt's lines after it.
+//
+// A file is left as it is if it is a symbolic link, the new name is taken (also in
+// another case), another txt of the folder names it, or the txt cannot be rewritten
+// (utils.FileReferenceReplacement). If the txt cannot be written after the rename, the
+// file is renamed back.
+func fixExtensions(ops *fsops.Ops, folder, txtFile string, lines []string) []string {
+	for _, line := range lines[:headerLen(lines)] {
+		key, value, ok := parseTagLine(line)
+		if !ok || !utils.IsFileTag(strings.ToUpper(key)) {
+			continue
+		}
+		name, _, found := utils.ResolveFileName(folder, value)
+		if !found {
+			continue
+		}
+		if updated := fixExtension(ops, folder, txtFile, name); updated != nil {
+			lines = updated
+		}
+	}
+	return lines
+}
+
+// fixExtension renames the file name in folder if its extension does not fit its content
+// (see fixExtensions) and returns the txt's new lines, or nil if nothing changed.
+func fixExtension(ops *fsops.Ops, folder, txtFile, name string) []string {
+	path := filepath.Join(folder, name)
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || ops.WouldBeMoved(path) {
+		return nil // a symlink, gone, or moved away by this run
+	}
+	head, err := utils.ReadHead(path)
+	if err != nil {
+		log.Warnf("Not checking the extension of %s: %v", path, err)
+		return nil
+	}
+	ext := utils.ContentExt(name, head)
+	if ext == "" {
+		return nil
+	}
+	newName := strings.TrimSuffix(name, filepath.Ext(name)) + ext
+	newPath := filepath.Join(folder, newName)
+	if _, _, taken := utils.ResolveFileName(folder, newName); taken || ops.WouldBeMoved(newPath) {
+		log.Warnf("Not renaming %s to %s (its content): that name is taken", path, newName)
+		return nil
+	}
+	if other := otherTxtNaming(ops, folder, txtFile, name); other != "" {
+		log.Warnf("Not renaming %s to %s (its content): %s names it too", path, newName, other)
+		return nil
+	}
+	txt, content, err := utils.FileReferenceReplacement(ops, folder, name, newName)
+	if err != nil || content == nil || txt != txtFile {
+		log.Warnf("Not renaming %s to %s (its content): the song txt cannot follow the new name", path, newName)
+		return nil
+	}
+	if err := ops.MoveTo(path, newPath); err != nil {
+		log.Errorf("Could not rename %s to %s: %v", path, newName, err) // counted by ops
+		return nil
+	}
+	if _, err := ops.WriteFileAtomic(txtFile, content); err != nil {
+		log.Errorf("Could not point %s to %s, renaming the file back: %v", txtFile, newName, err)
+		if err := ops.MoveTo(newPath, path); err != nil {
+			log.Errorf("Could not rename %s back to %s: %v", newPath, name, err)
+		}
+		return nil
+	}
+	verb := "Renamed"
+	if ops.DryRun {
+		verb = "Would rename"
+	}
+	log.Infof("%s %s to %s: the extension now fits its content", verb, path, newName)
+	return splitLines(string(content))
+}
+
+// otherTxtNaming returns a txt of folder other than txtFile that names the file name, or
+// "" if there is none (a rename would leave such a txt pointing to nothing).
+func otherTxtNaming(ops *fsops.Ops, folder, txtFile, name string) string {
+	txts, err := utils.ListTxtFiles(folder)
+	if err != nil {
+		return folder // cannot tell: treat it as named
+	}
+	for _, t := range txts {
+		if t == txtFile || ops.WouldBeMoved(t) {
+			continue
+		}
+		data, err := ops.ReadFile(t)
+		if err != nil || utils.IsNameReferencedIn([][]byte{data}, name) {
+			return t
+		}
+	}
+	return ""
 }

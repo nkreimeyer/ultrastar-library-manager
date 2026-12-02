@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -259,7 +260,7 @@ func TestParseProbeProfileAndMarker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
@@ -610,24 +611,41 @@ func TestUnreadableTxtSkipsFolder(t *testing.T) {
 	}
 }
 
-func TestStemFiles(t *testing.T) {
+func TestSongAudioFiles(t *testing.T) {
 	cfg, _ := newLibrary(t, false)
 	dir := addSong(t, cfg, "Artist - Stems", "song.mp3", "#VOCALS:v.mp3", "#INSTRUMENTAL:missing.mp3")
-	for _, name := range []string{"song.mp3", "V.mp3"} {
+	for _, name := range []string{"song.mp3", "V.mp3", "new.ogg"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	stems, err := stemFiles(nil, dir)
+	stems, main, err := songAudioFiles(nil, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(stems) != 1 || !stems["V.mp3"] {
 		t.Errorf("stems = %v, want only V.mp3 (the on-disk name)", stems)
 	}
+	if main != "song.mp3" {
+		t.Errorf("main audio = %q, want song.mp3 (#MP3)", main)
+	}
+	// #AUDIO replaces #MP3; a main audio that is also a stem is none.
+	for _, tt := range []struct {
+		tags []string
+		want string
+	}{
+		{[]string{"#AUDIO:new.ogg"}, "new.ogg"},
+		{[]string{"#AUDIO:gone.ogg"}, ""}, // #AUDIO wins even if its file is missing
+		{[]string{"#VOCALS:song.mp3"}, ""},
+	} {
+		addSong(t, cfg, "Artist - Stems", "song.mp3", tt.tags...)
+		if _, main, err := songAudioFiles(nil, dir); err != nil || main != tt.want {
+			t.Errorf("%v: main audio = %q, %v; want %q", tt.tags, main, err, tt.want)
+		}
+	}
 	empty := t.TempDir()
-	if stems, err := stemFiles(nil, empty); err != nil || stems != nil {
-		t.Errorf("folder without a txt: stems %v, err %v; want none", stems, err)
+	if stems, main, err := songAudioFiles(nil, empty); err != nil || stems != nil || main != "" {
+		t.Errorf("folder without a txt: stems %v, main %q, err %v; want none", stems, main, err)
 	}
 }
 

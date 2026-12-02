@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,6 +39,13 @@ const (
 	targetPeakDB = -3.0
 	// peakToleranceDB: files whose peak is within this distance of the target are left alone.
 	peakToleranceDB = 0.5
+	// maxPlausiblePeakDB is the highest decoded peak of a file whose decoder reported
+	// damaged frames that is still taken as the file's peak. A lossy decode of a clipped
+	// master overshoots 0 dBFS by a few dB; damaged mp3 frames decode to loud clicks of
+	// +30 to +70 dBFS, and a gain computed from them would make the song nearly silent.
+	// (Formats that store floats can hold more than +6 dBFS on purpose; without decoder
+	// errors such a peak is normalized as usual.)
+	maxPlausiblePeakDB = 6.0
 	// maxLossyBitrate caps the bitrate passed to lossy encoders. The fallback probe
 	// (container bitrate) includes overhead such as cover art, and a downmixed 5.1 source
 	// does not need its full multichannel bitrate in stereo.
@@ -90,6 +98,11 @@ type Options struct {
 	// Cache holds probe and peak results of unchanged files from earlier runs (nil = no
 	// cache: every file is probed and measured). The caller opens and saves it.
 	Cache *mediacache.Cache
+	// MoveBadAudio moves a song folder whose main audio (#AUDIO, else #MP3) is unusable to
+	// invalid/, mirroring the library: audio ffprobe cannot read or that has no usable audio
+	// stream, and audio whose damaged frames decode to loud clicks (see badAudio). Without
+	// it such files are only logged.
+	MoveBadAudio bool
 }
 
 // Run processes all audio files of all song folders below cfg.SongDir, without a stop
@@ -128,7 +141,7 @@ func RunWith(cfg config.Config, ops *fsops.Ops, opts Options) error {
 		return fmt.Errorf("opening media journal: %w", err)
 	}
 
-	p := &processor{cfg: cfg, ops: ops, journal: j, ctx: ctx, cache: opts.Cache}
+	p := &processor{cfg: cfg, ops: ops, journal: j, ctx: ctx, cache: opts.Cache, moveBadAudio: opts.MoveBadAudio}
 	poolErr := utils.ForEachParallel(ctx, folders, utils.Parallel{
 		Workers:  workers,
 		Progress: opts.Progress,
@@ -145,6 +158,9 @@ func RunWith(cfg config.Config, ops *fsops.Ops, opts Options) error {
 	// too.
 	if poolErr == nil && p.stopped.Load() {
 		poolErr = ctx.Err()
+	}
+	if n := p.setAside.Load(); n > 0 {
+		log.Warnf("%d song(s) with unusable audio set aside in %s", n, cfg.InvalidDir())
 	}
 	if poolErr != nil {
 		log.Warnf("The audio module was stopped; the remaining files were not processed.")
@@ -172,6 +188,9 @@ type processor struct {
 	// cache serves the probe and the peak of files unchanged since an earlier run (nil =
 	// none). A re-encoded file has a new size and mtime, so its old entries never match.
 	cache *mediacache.Cache
+	// moveBadAudio is Options.MoveBadAudio; setAside counts the song folders it moved.
+	moveBadAudio bool
+	setAside     atomic.Int64
 }
 
 // context returns the run's ctx, Background if none was set.
@@ -194,7 +213,9 @@ func (p *processor) isStop(err error) bool {
 	return true
 }
 
-// processFolder processes every audio file directly inside folder.
+// processFolder processes every audio file directly inside folder, the song's main audio
+// first: if that is unusable and moveBadAudio is set, the folder is set aside and its
+// other files are left as they are.
 func (p *processor) processFolder(folder string) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
@@ -202,13 +223,17 @@ func (p *processor) processFolder(folder string) {
 		p.ops.FailUnreadable(folder) // same key as the folder discovery
 		return
 	}
-	stems, err := stemFiles(p.ops, folder)
+	stems, mainAudio, err := songAudioFiles(p.ops, folder)
 	if err != nil {
 		// Without the txt it is unknown which files are stems; leave the folder alone.
 		log.Errorf("Skipping %s: reading the song txt: %v", folder, err)
 		p.ops.Fail()
 		return
 	}
+	// The main audio first (a stable sort keeps the others in name order).
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int {
+		return cmpBool(b.Name() == mainAudio, a.Name() == mainAudio)
+	})
 	for _, entry := range entries {
 		name := entry.Name()
 		// Hidden files are skipped: they are leftovers of interrupted runs
@@ -226,66 +251,121 @@ func (p *processor) processFolder(folder string) {
 			log.Infof("Skipping %s: it is a #VOCALS/#INSTRUMENTAL stem, normalizing it would change the mix balance", filepath.Join(folder, name))
 			continue
 		}
-		p.processFile(folder, name) // a done ctx stops it at the probe
+		setAside := p.moveBadAudio && name == mainAudio
+		if why := p.processFile(folder, name, setAside); why != "" {
+			p.setAsideSong(folder, name, why)
+			return
+		}
 	}
 }
 
-// stemFiles returns the on-disk names of the files referenced by the #VOCALS and
-// #INSTRUMENTAL tags of the song txt in folder, read through ops (see utils.ReadSongTags).
-// A repeated tag resolves like UltraStar does: the last occurrence names the stem.
-// A folder without a song txt has no stems.
-func stemFiles(ops *fsops.Ops, folder string) (map[string]bool, error) {
+// cmpBool orders false before true.
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
+
+// setAsideSong moves the song folder whose main audio name is unusable (why) to invalid/,
+// mirroring its path in the library. Errors are logged (and counted by ops).
+func (p *processor) setAsideSong(folder, name, why string) {
+	log.Warnf("Setting aside %s: its audio %s %s", folder, name, why)
+	if _, err := p.ops.MoveInto(folder, p.cfg.InvalidDir(), p.cfg.RelPath(folder)); err != nil {
+		log.Errorf("Could not move %s to invalid: %v", folder, err)
+		return
+	}
+	p.setAside.Add(1)
+}
+
+// songAudioFiles returns the on-disk names of the files referenced by the #VOCALS and
+// #INSTRUMENTAL tags of the song txt in folder, and of its main audio (#AUDIO, else #MP3;
+// "" if none resolves), read through ops (see utils.ReadSongTags). A repeated tag resolves
+// like UltraStar does: the last occurrence names the file. A folder without a song txt has
+// neither.
+func songAudioFiles(ops *fsops.Ops, folder string) (stems map[string]bool, mainAudio string, err error) {
 	tags, err := utils.ReadSongTags(ops, folder)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	stems := map[string]bool{}
+	stems = map[string]bool{}
 	for _, tag := range []string{"VOCALS", "INSTRUMENTAL"} {
 		if name, _, found := utils.ResolveFileName(folder, tags[tag]); found {
 			stems[name] = true
 		}
 	}
-	return stems, nil
+	ref := tags["AUDIO"] // format >= 1.1: #AUDIO replaces #MP3
+	if ref == "" {
+		ref = tags["MP3"]
+	}
+	if name, _, found := utils.ResolveFileName(folder, ref); found && !stems[name] {
+		mainAudio = name
+	}
+	return stems, mainAudio, nil
 }
 
 // processFile downmixes and/or normalizes the audio file name in folder in a single
-// encode, keeping a copy of the original.
-func (p *processor) processFile(folder, name string) {
+// encode, keeping a copy of the original. With setAside, unusable audio (badAudio) is not
+// logged as a failure: processFile returns why it is unusable, for the caller to set the
+// song aside; otherwise it returns "".
+func (p *processor) processFile(folder, name string, setAside bool) (unusable string) {
 	ops := p.ops
 	path := filepath.Join(folder, name)
 	if ops.WouldBeMoved(path) {
 		log.Debugf("Skipping %s: an earlier module would have moved it", path)
-		return
+		return ""
 	}
 
-	info, err := probeAudio(p.context(), p.cache, path)
+	probe, err := mediacache.Probe(p.context(), p.cache, path)
 	if p.isStop(err) {
 		log.Debugf("Not processing %s: the run was stopped", path)
-		return
+		return ""
+	}
+	var info audioInfo
+	if err == nil {
+		info, err = audioFromProbe(probe)
+		if err != nil && setAside {
+			return "has no usable audio stream (" + err.Error() + ")"
+		}
+	} else if setAside && mediatools.UnreadableFile(err, path) {
+		// Only a failure about the file itself: a read error of the file system (a NAS
+		// dropping out) says nothing about the song.
+		return fmt.Sprintf("cannot be read (%v)", err)
 	}
 	if err != nil {
 		log.Errorf("Skipping %s: probing audio failed: %v", path, err)
 		ops.Fail()
-		return
+		return ""
 	}
 	if why := cannotKeep(info); why != "" {
 		log.Warnf("Skipping %s: %s, it is left unchanged", path, why)
-		return
+		return ""
 	}
 
 	downmix := info.Channels > 2
-	peak, decoded, err := cachedPeak(p.cache, path, downmix)
+	peak, decoded, damaged, err := cachedPeak(p.cache, path, downmix)
 	if err != nil {
 		log.Errorf("Skipping %s: measuring the peak failed: %v", path, err)
 		ops.Fail()
-		return
+		return ""
 	}
 	if math.IsInf(peak, -1) {
 		log.Warnf("Skipping %s: audio is silent", path)
-		return
+		return ""
+	}
+	if damaged && peak > maxPlausiblePeakDB {
+		why := fmt.Sprintf("has damaged frames that play as loud clicks (decoded peak %+.1f dBFS)", peak)
+		if setAside {
+			return why
+		}
+		log.Warnf("Skipping %s: it %s; it is left unchanged", path, why)
+		return ""
 	}
 
 	gain := targetPeakDB - peak
@@ -294,13 +374,17 @@ func (p *processor) processFile(folder, name string) {
 		log.Debugf("Not normalizing %s again: it was normalized by an earlier run (peak %.1f dB)", path, peak)
 		needGain = false
 	}
-	if !downmix && !needGain {
+	convert := rawMP2(strings.ToLower(filepath.Ext(name)), info)
+	if !downmix && !needGain && !convert {
 		log.Debugf("Skipping %s: %d channel(s), peak %.1f dB, gain needed %.2f dB", path, info.Channels, peak, gain)
-		return
+		return ""
 	}
 
 	filters := baseFilters(downmix)
 	var actions []string
+	if convert {
+		actions = append(actions, "convert MP2 audio to MP3")
+	}
 	if downmix {
 		actions = append(actions, fmt.Sprintf("downmix %d channels to stereo", info.Channels))
 	}
@@ -315,50 +399,50 @@ func (p *processor) processFile(folder, name string) {
 	if p.context().Err() != nil {
 		p.stopped.Store(true)
 		log.Debugf("Not processing %s: the run was stopped", path)
-		return
+		return ""
 	}
 
 	if ops.DryRun {
 		// Both calls only log and count in dry-run mode.
 		if _, err := ops.CopyInto(path, p.cfg.OriginalsDir(), backupRel); err != nil {
 			log.Errorf("Would not %s to %s: %v", action, path, err)
-			return
+			return ""
 		}
 		ops.PlanReplace(path, fmt.Sprintf("%s (peak %.1f dB) to", action, peak))
-		return
+		return ""
 	}
 
 	tmp, err := fsops.TempFileNear(path, strings.ToLower(filepath.Ext(path)))
 	if err != nil {
 		log.Errorf("Skipping %s: creating temp file: %v", path, err)
 		ops.Fail()
-		return
+		return ""
 	}
 	if err := encode(path, tmp, info, filters); err != nil {
 		os.Remove(tmp)
 		log.Errorf("Failed to %s to %s: %v", action, path, err)
 		ops.Fail()
-		return
+		return ""
 	}
 	if err := checkEncoded(p.context(), tmp, decoded); err != nil {
 		os.Remove(tmp) // our own temp file, not a library file
 		if p.isStop(err) {
 			log.Infof("Not replacing %s: the run was stopped before its result was checked", path)
-			return
+			return ""
 		}
 		log.Errorf("Not replacing %s, keeping the original: %v", path, err)
 		ops.Fail()
-		return
+		return ""
 	}
 	// The original is only replaced once a copy of it is safe.
 	if _, err := ops.CopyInto(path, p.cfg.OriginalsDir(), backupRel); err != nil {
 		os.Remove(tmp)
 		log.Errorf("Not replacing %s: keeping a copy of the original failed: %v", path, err)
-		return
+		return ""
 	}
 	if err := ops.Replace(tmp, path); err != nil {
 		log.Errorf("Failed to %s to %s: %v", action, path, err)
-		return
+		return ""
 	}
 	// Every normalized file is journaled, whether or not it carries normalizedTag (see
 	// processor.journal). A failing Save is counted by ops (WriteReport); a failing Add
@@ -370,6 +454,7 @@ func (p *processor) processFile(folder, name string) {
 		log.Errorf("Saving the media journal after %s: %v", path, err) // counted by ops
 	}
 	log.Infof("Processed %s: %s", path, action)
+	return ""
 }
 
 // baseFilters returns the filters that precede the gain in the encode. The peak is
@@ -409,6 +494,38 @@ type audioInfo struct {
 	// Normalized reports that the file carries normalizedTag, i.e. it was normalized by an
 	// earlier run.
 	Normalized bool
+	// CoverDecoders are input decoder overrides for cover pictures whose label does not
+	// match their data (see coverDecoders).
+	CoverDecoders []coverDecoder
+}
+
+// coverDecoder makes ffmpeg read the Nth video stream of the input ("-c:v:N") with Decoder.
+type coverDecoder struct {
+	N       int
+	Decoder string
+}
+
+// mislabelledCover is the decoder to try for a cover picture whose dimensions ffprobe could
+// not read: an ID3 APIC frame (or MP4 "covr" atom) that says PNG but holds a JPEG, or the
+// reverse. Copying such a stream fails ("Could not write header"); read with the right
+// decoder, it is copied unchanged and written back with the right label.
+var mislabelledCover = map[string]string{"png": "mjpeg", "mjpeg": "png"}
+
+// coverDecoders returns the decoder overrides for the cover pictures of probe whose
+// dimensions are unknown and whose codec has a likely counterpart in mislabelledCover.
+func coverDecoders(probe mediatools.ProbeInfo) []coverDecoder {
+	var out []coverDecoder
+	n := 0
+	for _, s := range probe.Streams {
+		if s.CodecType != "video" {
+			continue
+		}
+		if dec, ok := mislabelledCover[s.CodecName]; ok && s.Disposition.AttachedPic == 1 && s.Width == 0 {
+			out = append(out, coverDecoder{N: n, Decoder: dec})
+		}
+		n++
+	}
+	return out
 }
 
 // probeAudio reads codec, channel count, sample format and bitrate of the first audio
@@ -436,7 +553,8 @@ func audioFromProbe(probe mediatools.ProbeInfo) (audioInfo, error) {
 	info := audioInfo{Codec: s.CodecName, Profile: s.Profile, Channels: s.Channels, SampleFmt: s.SampleFmt,
 		// The marker of the container or of this stream: fixaudio processes only 0:a:0, so a
 		// tagged other stream (one audio file holding two) does not mean this one was done.
-		Normalized: mediatools.HasTagIn(probe.Format.Tags, normalizedTag) || mediatools.HasTagIn(s.Tags, normalizedTag)}
+		Normalized:    mediatools.HasTagIn(probe.Format.Tags, normalizedTag) || mediatools.HasTagIn(s.Tags, normalizedTag),
+		CoverDecoders: coverDecoders(probe)}
 	for _, br := range []string{s.BitRate, probe.Format.BitRate} {
 		if n, err := strconv.Atoi(br); err == nil && n > 0 {
 			info.Bitrate = n
@@ -486,8 +604,9 @@ func checkEncoded(ctx context.Context, tmp string, decoded float64) error {
 	return nil
 }
 
-// kindPeak is the cache kind of measurePeakResult's result. /1 had no decoded length.
-const kindPeak = "fixaudio.peak/2"
+// kindPeak is the cache kind of measurePeakResult's result. /1 had no decoded length, /2
+// took the last astats result instead of the highest (see parsePeakLevel).
+const kindPeak = "fixaudio.peak/3"
 
 // peakResult is a cached measurePeakResult result. JSON has no -Inf, so silence is a flag.
 type peakResult struct {
@@ -495,38 +614,61 @@ type peakResult struct {
 	Silent  bool    `json:"silent,omitempty"`
 	PeakDB  float64 `json:"peakDb"`
 	Decoded float64 `json:"decodedSec,omitempty"` // seconds decoded; 0 = unknown
+	Damaged bool    `json:"damaged,omitempty"`    // the decoder reported damaged frames
 }
 
 // cachedPeak is measurePeakResult through cache (nil = none): a full decode, the most
 // expensive step for a file that needs no change. It returns the peak and the decoded
-// length in seconds (0 = unknown). Only successful measurements are stored, and a stored
-// one is used only if it was measured with the same downmix. A measurement during which
-// ffmpeg named a read error is an error (see measurePeakResult).
-func cachedPeak(cache *mediacache.Cache, path string, downmix bool) (peak, decoded float64, err error) {
+// length in seconds (0 = unknown), and whether the decoder reported damaged frames. Only
+// successful measurements are stored, and a stored one is used only if it was measured
+// with the same downmix. A measurement during which ffmpeg named a read error is an error
+// (see measurePeakResult).
+func cachedPeak(cache *mediacache.Cache, path string, downmix bool) (peak, decoded float64, damaged bool, err error) {
 	var r peakResult
 	st, ok := cache.Lookup(path, kindPeak, &r)
 	if ok && r.Downmix == downmix {
 		if r.Silent {
-			return math.Inf(-1), r.Decoded, nil
+			return math.Inf(-1), r.Decoded, r.Damaged, nil
 		}
-		return r.PeakDB, r.Decoded, nil
+		return r.PeakDB, r.Decoded, r.Damaged, nil
 	}
-	peak, decoded, fileResult, err := measurePeakResult(path, downmix)
+	peak, decoded, damaged, fileResult, err := measurePeakResult(path, downmix)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	if !fileResult {
-		return peak, decoded, nil // ffmpeg exited with an error after printing the peak: not stored
+		return peak, decoded, damaged, nil // ffmpeg exited with an error after printing the peak: not stored
 	}
-	r = peakResult{Downmix: downmix, Silent: math.IsInf(peak, -1), Decoded: decoded}
+	r = peakResult{Downmix: downmix, Silent: math.IsInf(peak, -1), Decoded: decoded, Damaged: damaged}
 	if !r.Silent {
 		if math.IsNaN(peak) || math.IsInf(peak, 0) {
-			return peak, decoded, nil // not representable in JSON; not stored
+			return peak, decoded, damaged, nil // not representable in JSON; not stored
 		}
 		r.PeakDB = peak
 	}
 	cache.Store(st, kindPeak, r)
-	return peak, decoded, nil
+	return peak, decoded, damaged, nil
+}
+
+// decoderDamage reports whether ffmpeg's output names damaged frames of the input
+// (indented lines, ffmpeg's dump of the tags, are skipped).
+func decoderDamage(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, " ") {
+			continue
+		}
+		for _, msg := range decoderDamageMessages {
+			if strings.Contains(line, msg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decoderDamageMessages are what ffmpeg's audio decoders print for a damaged frame.
+var decoderDamageMessages = []string{
+	"Error while decoding", "Header missing", "invalid new backstep", "Error submitting packet to decoder",
 }
 
 // peakLevelRe matches astats' result line, e.g. "Peak level dB: -12.345678" or "-inf".
@@ -536,17 +678,18 @@ var peakLevelRe = regexp.MustCompile(`Peak level dB:\s*(\S+)`)
 // samples so that peaks above 0 dBFS are not clamped. If downmix is set, the peak of the
 // stereo downmix is measured, because that is what will be encoded.
 func measurePeak(path string, downmix bool) (float64, error) {
-	peak, _, _, err := measurePeakResult(path, downmix)
+	peak, _, _, _, err := measurePeakResult(path, downmix)
 	return peak, err
 }
 
 // measurePeakResult is measurePeak that also returns the decoded length in seconds (the
-// last out_time of "-progress"; 0 if unknown) and reports whether the result is a property
+// last out_time of "-progress"; 0 if unknown), whether the decoder reported damaged frames
+// (decoderDamage) and whether the result is a property
 // of the file and may be cached: false if ffmpeg exited with an error after printing the
 // peak. If ffmpeg's output names a read error (mediatools.ReadError, e.g. on a NAS), the
 // decode may have stopped early and the peak is that of a part of the file: an error, so
 // that no gain is computed from it (ffmpeg exits 0 after such a read error).
-func measurePeakResult(path string, downmix bool) (peak, decoded float64, fileResult bool, err error) {
+func measurePeakResult(path string, downmix bool) (peak, decoded float64, damaged, fileResult bool, err error) {
 	filter := strings.Join(append(baseFilters(downmix), peakFilter), ",")
 	// astats prints its result when the graph closes, and the last progress block comes at
 	// the end, so both are in the kept end of the output even if a damaged file made the
@@ -560,28 +703,36 @@ func measurePeakResult(path string, downmix bool) (peak, decoded float64, fileRe
 	peak, perr := parsePeakLevel(string(out))
 	if perr != nil {
 		if err != nil {
-			return 0, 0, false, fmt.Errorf("ffmpeg astats: %v: %s", err, lastLines(string(out), 3))
+			return 0, 0, false, false, fmt.Errorf("ffmpeg astats: %v: %s", err, lastLines(string(out), 3))
 		}
-		return 0, 0, false, perr
+		return 0, 0, false, false, perr
 	}
 	if mediatools.ReadError(string(out), path) {
-		return 0, 0, false, fmt.Errorf("ffmpeg reported a read error, the peak may be that of a part of the file: %s", lastLines(string(out), 3))
+		return 0, 0, false, false, fmt.Errorf("ffmpeg reported a read error, the peak may be that of a part of the file: %s", lastLines(string(out), 3))
 	}
 	decoded, _ = mediatools.ParseProgressDuration(string(out))
-	return peak, decoded, err == nil, nil
+	return peak, decoded, decoderDamage(string(out)), err == nil, nil
 }
 
-// parsePeakLevel returns the last peak level in astats output, i.e. the overall one if
-// per-channel values were printed as well.
+// parsePeakLevel returns the highest peak level in astats output. ffmpeg rebuilds the
+// filter graph when the decoded format changes mid-file (damaged frames of an mp3), and
+// each graph prints the peak of its own part; per-channel values never exceed the overall
+// one. A NaN anywhere is returned as NaN.
 func parsePeakLevel(output string) (float64, error) {
 	m := peakLevelRe.FindAllStringSubmatch(output, -1)
 	if m == nil {
 		return 0, errors.New("peak level not found in ffmpeg output")
 	}
-	value := m[len(m)-1][1]
-	peak, err := strconv.ParseFloat(value, 64) // also accepts "-inf"
-	if err != nil {
-		return 0, fmt.Errorf("parsing peak level %q: %w", value, err)
+	peak := math.Inf(-1)
+	for _, sub := range m {
+		p, err := strconv.ParseFloat(sub[1], 64) // also accepts "-inf"
+		if err != nil {
+			return 0, fmt.Errorf("parsing peak level %q: %w", sub[1], err)
+		}
+		if math.IsNaN(p) {
+			return p, nil
+		}
+		peak = max(peak, p)
 	}
 	return peak, nil
 }
@@ -608,9 +759,13 @@ func encodeArgs(in, out string, info audioInfo, filters []string) []string {
 	args := []string{
 		"-nostdin", "-hide_banner", "-v", "error",
 		"-y", // out already exists (created by fsops.TempFileNear)
-		"-i", in,
-		"-map", "0:a:0",
 	}
+	if coverExts[ext] {
+		for _, c := range info.CoverDecoders {
+			args = append(args, fmt.Sprintf("-c:v:%d", c.N), c.Decoder)
+		}
+	}
+	args = append(args, "-i", in, "-map", "0:a:0")
 	if coverExts[ext] {
 		// Embedded cover art is a video stream with the attached_pic disposition; copy it
 		// unchanged. "?" makes the mapping optional for files without a cover.
@@ -625,19 +780,34 @@ func encodeArgs(in, out string, info audioInfo, filters []string) []string {
 	}
 
 	// processFile only encodes codecs encoderFor knows.
-	encoder, lossy, _ := encoderFor(info.Codec)
+	codec, bitrate := info.Codec, min(info.Bitrate, maxLossyBitrate)
+	if rawMP2(ext, info) {
+		// Converted at the highest MP3 bitrate, above the MP2's, so the change of codec
+		// adds as little loss as possible to the re-encode that happens anyway.
+		codec, bitrate = "mp3", maxLossyBitrate
+	}
+	encoder, lossy, _ := encoderFor(codec)
 	if encoder != "" {
 		args = append(args, "-c:a", encoder)
 	}
 	switch {
-	case lossy && info.Bitrate > 0:
-		args = append(args, "-b:a", strconv.Itoa(min(info.Bitrate, maxLossyBitrate)))
+	case lossy && bitrate > 0:
+		args = append(args, "-b:a", strconv.Itoa(bitrate))
 	case !lossy && info.SampleFmt != "":
 		// Keep the bit depth: the volume filter outputs float, which would otherwise turn
 		// a 16-bit FLAC into a 24-bit one.
 		args = append(args, "-sample_fmt", info.SampleFmt)
 	}
 	return append(args, out)
+}
+
+// rawMP2 reports whether a file with extension ext holds MPEG Layer II audio where the
+// extension promises Layer III: ffmpeg's mp3 muxer refuses anything but mp3 ("Exactly one
+// MP3 audio stream is required"). Such a file is converted to MP3 (see encodeArgs), also
+// when its volume needs no change; the result is an ordinary mp3 with normalizedTag and
+// cover, and is never converted again.
+func rawMP2(ext string, info audioInfo) bool {
+	return ext == ".mp3" && info.Codec == "mp2"
 }
 
 // encoderFor returns the ffmpeg encoder that produces the given codec, and whether it is
