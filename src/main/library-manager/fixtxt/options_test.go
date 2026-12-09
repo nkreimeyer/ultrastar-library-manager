@@ -43,7 +43,7 @@ func readReport(t *testing.T, cfg config.Config, name string) string {
 }
 
 func TestDefaultOptions(t *testing.T) {
-	want := Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true, Extensions: true}
+	want := Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true, Extensions: true, UnknownTags: true}
 	if got := DefaultOptions(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("DefaultOptions() = %+v, want %+v", got, want)
 	}

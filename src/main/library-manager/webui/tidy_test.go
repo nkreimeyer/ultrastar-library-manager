@@ -16,6 +16,7 @@ import (
 	"github.com/nkreimeyer/library-manager/internal/testutil"
 	"github.com/nkreimeyer/library-manager/mediacache"
 	"github.com/nkreimeyer/library-manager/organize"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 // allTidy is every tidy-up option the test server can run (no ffmpeg: no media steps).
@@ -308,5 +309,32 @@ func TestApplyReusesCheckProbes(t *testing.T) {
 	}
 	if got := summary(); got != "Media cache: 3 reused, 0 scanned, 0 stored" {
 		t.Errorf("apply: %q", got)
+	}
+}
+
+// The unknown-tags option alone: the song txt is listed (its metadata file is not), and the
+// apply removes the tag and keeps it in the song's metadata file.
+func TestTidyUnknownTags(t *testing.T) {
+	s := newTestServer(t)
+	lib, out := tidyLibrary(t)
+	song := filepath.Join(lib, "A", "Mine - Note")
+	testutil.WriteFiles(t, song, map[string]string{
+		"song.txt": "#ARTIST:Mine\n#TITLE:Note\n#MYNOTE:x\n#MP3:song.mp3\n" + testutil.NotesTxt("mine note"),
+		"song.mp3": "audio mine",
+	})
+	v := analyseOrganize(t, s, organizeRequest{Mode: "dedupe", Library: lib, Out: out, Tidy: &tidyOptions{Unknown: true}})
+	if want := []string{filepath.Join("A", "Mine - Note", "song.txt")}; v.Tidy == nil || !slices.Equal(v.Tidy.TextFiles, want) {
+		t.Fatalf("tidy view = %+v, want text files %q", v.Tidy, want)
+	}
+	var j Job
+	s.do("POST", "/api/organize/apply", map[string]any{"analysis": v.ID}, &j)
+	if j = s.wait(); j.State != stateDone {
+		t.Fatalf("apply: %+v", j)
+	}
+	if got := testutil.ReadFile(t, filepath.Join(song, "song.txt")); strings.Contains(got, "#MYNOTE") {
+		t.Errorf("txt = %q", got)
+	}
+	if m, err := songmeta.Read(nil, song); err != nil || len(m.RemovedTags) != 1 || m.RemovedTags[0].Line != "#MYNOTE:x" {
+		t.Errorf("metadata = %+v, %v", m, err)
 	}
 }

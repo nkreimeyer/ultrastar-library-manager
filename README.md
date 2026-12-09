@@ -56,7 +56,8 @@ library-manager export -l <library> [-o <out> | -csv <file>] [flags]   # see "Ex
 | `-n` | off | Dry run: log what would be changed and write the reports, but do not modify the library |
 | `-t` | **on** | Text-file module (`fixtxt`) |
 | `-c` | **on** | Cleanup module |
-| `-k` | off | Check module: report broken and suspicious songs (read-only) |
+| `-unknown-tags` | on | With `-t`: remove header tags Melody Mania does not know from the song txts (kept in the song's `.library-manager.json`, see "Song metadata file"); turn off with `-unknown-tags=false` |
+| `-k` | off | Check module: report broken and suspicious songs (writes only the result into each song's `.library-manager.json`) |
 | `-deep` | off | With `-k`: fully decode every referenced audio/video file with ffmpeg (slow) |
 | `-move-broken` | off | With `-k`: move songs with errors to `invalid/` |
 | `-m` | off | Video module (re-encoding) |
@@ -69,7 +70,7 @@ library-manager export -l <library> [-o <out> | -csv <file>] [flags]   # see "Ex
 `-t false` is rejected because it would stop flag parsing. Modules run in the order
 fixtxt → cleanup → check → video → audio. Exit codes: `0` success, `1` some operations
 failed (see the log and the summary line), `2` invalid command line (also `-deep` or
-`-move-broken` without `-k`, and `-move-bad-audio` without `-a`). Broken songs found by `-k` are findings, not failed
+`-move-broken` without `-k`, `-unknown-tags` without `-t` and `-move-bad-audio` without `-a`). Broken songs found by `-k` are findings, not failed
 operations: they do not change the exit code.
 
 > **The tool modifies your library in place.** Run it with `-n` first and keep a backup.
@@ -127,6 +128,13 @@ it. A library root that is itself a song folder gets no cache.
     unsupported `#ENCODING`, CP1250 text without a tag, txts already containing `�`, and
     folders with media file names that are not valid UTF-8 (cleanup leaves those songs alone too)
   - if a folder has several song `.txt` files, keeps the most recently modified one and moves the others to `extra-files/`
+  - removes header tags Melody Mania does not know (`#MYNOTE:`, `#UPDATED:`, …; it warns about
+    each of them). The known tags are Melody Mania's list: the UltraStar format tags
+    (`#ARTIST`, `#TITLE`, `#MP3`, `#AUDIO`, `#VOCALS`, `#BPM`, `#GAP`, `#MEDLEYSTARTBEAT`,
+    `#P1`, `#DUETSINGERP1`, …) plus the ones it reads itself (`#PROVIDEDBY`, `#YOUTUBE`,
+    `#COVERURL`, …), in any case. Only the header is changed; each removed line is recorded in
+    the song's `.library-manager.json`, and if that file cannot be written the txt stays as it
+    is. `-unknown-tags=false` keeps them
   - fixes or adds `#MP3`/`#AUDIO`, `#VIDEO`, `#COVER` and `#BACKGROUND` tags so they point
     to existing files of the right kind, with the exact on-disk spelling. Cover and
     background are told apart by file name hints (`[CO]`, `[BG]`, the words `cover`,
@@ -235,6 +243,26 @@ it. A library root that is itself a song folder gets no cache.
 If a target already exists (e.g. from an earlier run), a suffix like ` (2)` is appended;
 empty folders are merged into an existing target instead.
 
+### Song metadata file
+
+Each song folder can hold a hidden `.library-manager.json` with what the library manager knows
+about the song. It is plain JSON, written only when something in it changes, and only planned in
+a dry run:
+
+- `removedTags`: the header lines fixtxt removed (`-unknown-tags`), with the txt's name and when
+- `tempo`: the tempo the export measured (`export -tempo`), the raw estimate and its confidence,
+  whether it was matched to `#BPM`, and the audio file
+- `check`: the result of the last check (`-k`): broken or not, the findings with their code, file
+  and line, whether the media were probed (`media`) and fully decoded (`deep`), and when the result
+  last changed
+- `history`: every move of the folder by organize, dedupe, add, remove, a restore from the browser
+  UI or an undo, with the time, the paths before and after, and the source's label
+
+The file travels with the song folder (organize moves whole folders), is never moved to
+`extra-files/` and is ignored when songs are found (like every hidden file). A file that cannot be
+read as JSON is never overwritten: the run logs and counts it as failed and leaves the txt's tags
+in place. Fields written by a newer version are kept.
+
 ## Browser UI (`ui`)
 
 Start `library-manager` without arguments (on Windows: double-click the `.exe`), or run
@@ -262,9 +290,11 @@ The start page lists these tasks:
   the module run (`library-manager -s`); you choose the steps. Undo covers only the duplicates and broken songs set aside:
   leftover files and folders without a song stay in `extra-files/` and `invalid/` of the output
   folder, and fixed song texts, evened-out audio and converted videos stay as they are.
+  "Remove tags karaoke programs do not know" is `-unknown-tags` (checked by default).
 - **Add new songs to my library** (`add`) and **Build a new library from folders** (`organize`).
 - **Check my songs for problems**: the check module as a dry run, shown as a report; it can then
-  set the broken songs aside (not covered by undo).
+  set the broken songs aside (not covered by undo). Being a dry run, it records nothing in the
+  songs' `.library-manager.json` (the command line's `-k` does).
 - **Remove songs from my library** (`remove`, patterns typed in the page): check first, untick
   the songs to keep, then remove; undo puts them back.
 - **Put back set-aside songs**: browse the duplicates, broken, removed songs and leftover files in
@@ -273,7 +303,7 @@ The start page lists these tasks:
   set aside.
 - **Read the reports of earlier runs**: the `.txt`/`.json` reports of the output folder, read-only.
 - **Export the song list (CSV)** (advanced mode only): the `export` subcommand; the file is saved in
-  the output folder and can be downloaded from the page.
+  the output folder and can be downloaded from the page. "Measure the tempo of each song" is `-tempo`.
 - **Free up space from audio backups**: the size of `originals/`, and deleting it after you
   confirm (the only thing the UI deletes; the library is never touched).
 
@@ -587,18 +617,24 @@ the most recent of these runs.
 ## Exporting the song list (`export`)
 
 ```bash
-library-manager export -l <library> [-o <out> | -csv <file>] [-bom=false] [-v level]
+library-manager export -l <library> [-o <out> | -csv <file>] [-tempo [-no-cache]] [-bom=false] [-v level]
 ```
 
 Writes one row per song to `<out>/song_list.csv` (`-o` defaults to `organize-output/` next to the
-library) or to the file given with `-csv` (not inside the library). The library is only read, and
-only the song txts are opened, so ffmpeg is not needed and a library of 15,000 songs takes seconds.
+library) or to the file given with `-csv` (not inside the library). The library is only read
+(with `-tempo`, the measured tempo is also written into each song's `.library-manager.json`).
+Without `-tempo` only the song txts are opened, so ffmpeg is not needed and a library of 15,000
+songs takes seconds. With `-tempo` the audio of every song is analysed as well (ffmpeg ≥ 5.1
+needed): about half a second per song on the first run. The results are kept in the media cache
+(`.library-manager-cache.json.gz` in the library), so the next
+export only measures new or changed audio; `-no-cache` measures everything again and writes no cache.
 
 | Column | Value |
 |---|---|
 | Artist, Title | `#ARTIST` and `#TITLE`; a missing one is taken from an obvious `Artist - Title` folder name |
 | Year, Genre, Language | `#YEAR`, `#GENRE` and `#LANGUAGE` as written; empty if the song has none |
-| BPM | `#BPM` as in the file (UltraStar counts quarter beats, so the tempo of the music is a quarter of it); a decimal comma becomes a dot |
+| Chart BPM | `#BPM` as in the file; a decimal comma becomes a dot. This is **not** the tempo of the music: it sets how fine the note grid of the chart is (one beat of the txt lasts 60000 / (4 · BPM) ms), and charters choose some multiple of the real tempo, most often twice it, sometimes 1, 3 or 4 times, now and then an uneven factor |
+| Tempo (BPM) | only with `-tempo`: the tempo of the music, measured in the song's audio (`#AUDIO`, else `#MP3`; the first six minutes). If `#BPM` divided by 1, 2, 3, 4, 6 or 8 is within 3 % of the measurement, that value is used (two decimals: the chart is more precise than the measurement); otherwise the measured value in whole BPM. Like any tempo detection it can be half or double the tempo you would tap (above about 170 BPM it tends to the half), and a song whose tempo changes has no single right value. Empty for a song without audio, audio ffmpeg cannot read (logged as a warning) or without a clear beat |
 | Length (s) | the end of the last note in whole seconds (`#GAP` and the tempo applied); the audio is usually a few seconds longer. Empty for a song without notes or `#BPM` |
 | Duet | `yes` if notes of two singers are in the txt, else `no` |
 

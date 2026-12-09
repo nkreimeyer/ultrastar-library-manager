@@ -19,6 +19,7 @@ import (
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/mediacache"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	"github.com/nkreimeyer/library-manager/songtxt"
 	"github.com/nkreimeyer/library-manager/utils"
 )
@@ -247,6 +248,7 @@ func Run(cfg config.OrganizeConfig, ops *fsops.Ops, opts Options) error {
 	a := newApplier(cfg, ops, cands, in.outcomes)
 	a.ctx, a.progress, a.libraryInPlace = ctx, opts.progress, planOpts.LibraryInPlace
 	a.brokenSetAside = opts.Broken == BrokenSetAside
+	a.action = string(opts.mode())
 	a.apply(plan)
 	if !cfg.DryRun {
 		in.emptyLeft = emptiedCategories(cfg, cands, in.outcomes)
@@ -516,6 +518,8 @@ type applier struct {
 	// brokenSetAside: Options.Broken is BrokenSetAside, so a broken song stays in invalid/
 	// whatever happens to its replacement.
 	brokenSetAside bool
+	// action names the moves in the songs' history (songmeta.Event): the mode, or "remove".
+	action string
 }
 
 func newApplier(cfg config.OrganizeConfig, ops *fsops.Ops, cands []Candidate, outcomes map[int]moveOutcome) *applier {
@@ -533,6 +537,43 @@ func (a *applier) cancelled() bool {
 		log.Warnf("Stopping: no further songs are moved")
 	}
 	return true
+}
+
+// recordMove adds the move of candidate i's folder from from to to (its folder now) to
+// the song's history in its metadata file (songmeta), after the move is journaled. A
+// metadata file that cannot be read is logged and counted (songmeta.Update); the move
+// stands.
+func (a *applier) recordMove(i int, from, to string) {
+	recordEvent(a.ops, to, songmeta.Event{Action: a.action, From: from, To: to, Source: a.cands[i].Label})
+}
+
+// recordEvent appends ev (Time set here) to the history of the song folder at ev.To.
+func recordEvent(ops *fsops.Ops, folder string, ev songmeta.Event) {
+	ev.Time = songmeta.Stamp()
+	if _, err := songmeta.Update(ops, folder, func(m *songmeta.Meta) bool {
+		m.History = append(m.History, ev)
+		return true
+	}); err != nil {
+		log.Errorf("Could not add the move %s -> %s to the history in %s: %v", ev.From, ev.To, songmeta.FileName, err)
+	}
+}
+
+// recordUndo adds the move back of a song folder to its history. A swap parked the song
+// under a temporary name, so its undo takes two moves: the move to the temporary name is
+// only noted in viaTemp (temporary name -> where the song was), and the move out of it is
+// recorded as one move from there.
+func recordUndo(ops *fsops.Ops, e journalEntry, viaTemp map[string]string) {
+	if strings.HasPrefix(filepath.Base(e.Src), tempPrefix) {
+		viaTemp[e.Src] = e.Dst
+		return
+	}
+	from := e.Dst
+	if strings.HasPrefix(filepath.Base(e.Dst), tempPrefix) {
+		if from = viaTemp[e.Dst]; from == "" {
+			return // the move into the temporary name was undone by an earlier, stopped undo
+		}
+	}
+	recordEvent(ops, e.Src, songmeta.Event{Action: "undo", From: from, To: e.Src})
 }
 
 func (a *applier) done(i int, dst string) {
@@ -591,6 +632,7 @@ func (a *applier) apply(p Plan) {
 		}
 		a.done(i, dst)
 		a.journalMove(c.Folder, dst)
+		a.recordMove(i, c.Folder, dst)
 	}
 
 	steps := orderMoves(moves, func(n int) string {
@@ -645,6 +687,7 @@ func (a *applier) apply(p Plan) {
 		} else {
 			parked[s.Cand] = false
 			a.done(s.Cand, s.Dst)
+			a.recordMove(s.Cand, a.cands[s.Cand].Folder, s.Dst)
 		}
 	}
 }
@@ -689,6 +732,7 @@ func (a *applier) restoreLibraryLosers(p Plan) {
 		}
 		log.Warnf("Moved %s back into the library: %s, which it lost to, did not get there", c.Ref(), a.cands[k].Ref())
 		a.journalMove(from, c.Folder)
+		a.recordMove(i, from, c.Folder)
 		a.outcomes[i] = moveOutcome{Status: outcomeRestored}
 	}
 }
@@ -802,6 +846,7 @@ func (a *applier) unpark(s step) {
 		log.Warnf("Moved %s to its planned target %s instead; this move is not in the journal", s.Src, s.Dst)
 	}
 	a.done(s.Cand, s.Dst)
+	a.recordMove(s.Cand, a.cands[s.Cand].Folder, s.Dst)
 }
 
 // emptiedCategories counts the category folders of the sources that contain no visible
@@ -881,6 +926,7 @@ func Undo(cfg config.OrganizeConfig, ops *fsops.Ops, opts UndoOptions) error {
 	reverted, already, gone, failed := 0, 0, 0, 0
 	// parked holds the temporary names a song is at: a cycle of the run is half undone.
 	parked := map[string]bool{}
+	viaTemp := map[string]string{} // recordUndo: temporary name -> where the song was before the undo parked it
 	isTemp := func(p string) bool { return strings.HasPrefix(filepath.Base(p), tempPrefix) }
 	j := &journal{ops: ops, path: cfg.JournalPath(), run: r.ID}
 	unrecorded := 0 // reverted moves the journal could not record
@@ -936,6 +982,7 @@ func Undo(cfg config.OrganizeConfig, ops *fsops.Ops, opts UndoOptions) error {
 			failed++
 			return
 		}
+		st, _ := os.Lstat(e.Dst) // a folder gets a history entry; a file (a restored leftover) has no metadata file
 		if err := ops.MoveTo(e.Dst, e.Src); err != nil {
 			log.Errorf("Undo: cannot move %s back to %s: %v", e.Dst, e.Src, err) // counted by ops
 			failed++
@@ -945,6 +992,9 @@ func Undo(cfg config.OrganizeConfig, ops *fsops.Ops, opts UndoOptions) error {
 		if err := j.append(journalEntry{Op: opReverted, Run: r.ID, Entry: n}); err != nil {
 			log.Errorf("Undo: cannot record that %s is back at %s: %v", e.Dst, e.Src, err)
 			unrecorded++
+		}
+		if isTemp(e.Dst) || (st != nil && st.IsDir()) { // a temporary name is a song folder (and in a dry run not on disk)
+			recordUndo(ops, e, viaTemp)
 		}
 	}
 	var stopped error

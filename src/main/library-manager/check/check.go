@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/mediacache"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	"github.com/nkreimeyer/library-manager/songtxt"
 	"github.com/nkreimeyer/library-manager/utils"
 )
@@ -34,6 +36,9 @@ type Options struct {
 	Deep bool
 	// MoveBroken moves songs with at least one error to invalid/.
 	MoveBroken bool
+	// Record keeps each song's result in its metadata file (songmeta), written only when it
+	// changed (a dry run only plans it). Without it the library is only read.
+	Record bool
 	// Ctx stops the run: no further folder is checked, running probes are killed, and Run
 	// returns ctx.Err() without writing a report or moving anything. nil = never stopped.
 	Ctx context.Context
@@ -117,6 +122,9 @@ func Run(cfg config.Config, ops *fsops.Ops, opts Options) error {
 		if err != nil {
 			return // logged and counted by Inspect
 		}
+		if opts.Record && res.Txt != "" && ctx.Err() == nil { // a stopped inspection may lack its media findings
+			recordCheck(ops, folder, res, insp.MediaChecked(), insp.DeepChecked())
+		}
 		c.record(songResult{folder: folder, txt: res.Txt, findings: res.Findings, encodingProblem: res.EncodingProblem})
 	})
 
@@ -155,6 +163,31 @@ func Run(cfg config.Config, ops *fsops.Ops, opts Options) error {
 	log.Infof("Check: %d song(s) checked, %d broken, %d suspicious; see %s",
 		rep.Checked, rep.Broken, rep.Suspicious, cfg.ReportPath(reportTxt))
 	return nil
+}
+
+// recordCheck keeps the result of the song's check in its metadata file (songmeta), before
+// MoveBroken may move the folder, so the record travels with it. The file is written only
+// when the result differs from the recorded one; Checked is when it last changed. A
+// metadata file that cannot be read is logged and counted (songmeta.Update).
+func recordCheck(ops *fsops.Ops, folder string, res Inspection, media, deep bool) {
+	c := songmeta.Check{Broken: res.Broken, Media: media, Deep: deep}
+	for _, f := range res.Findings {
+		c.Findings = append(c.Findings, songmeta.Finding{Severity: string(f.Severity), Code: f.Code, File: f.File, Line: f.Line, Message: f.Message})
+	}
+	if _, err := songmeta.Update(ops, folder, func(m *songmeta.Meta) bool {
+		if m.Check != nil {
+			old := *m.Check
+			old.Checked = ""
+			if reflect.DeepEqual(old, c) {
+				return false
+			}
+		}
+		c.Checked = songmeta.Stamp()
+		m.Check = &c
+		return true
+	}); err != nil {
+		log.Errorf("Could not keep the check result of %s in its %s: %v", folder, songmeta.FileName, err)
+	}
 }
 
 func (c *checker) record(res songResult) {

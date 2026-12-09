@@ -663,4 +663,30 @@ cases.push({
   },
 });
 
+// The export's tempo checkbox goes into the export request, not into the validation (the
+// check route knows no tempo); "Export again" measures again if the export did.
+cases.push({
+  name: "export with tempo: request, validation and Export again",
+  async run(env) {
+    assign(env, { ...FULL, tempo: true });
+    env.set("S.task", "export");
+    env.set("S.mode", "advanced");
+    const request = env.run("JSON.stringify(organizeRequest())");
+    const mark = env.requests.length;
+    env.run("void validate()");
+    await env.flush();
+    const validation = env.requests.slice(mark).map((r) => ({ url: r.url, body: r.body }));
+    const again = {};
+    for (const tempo of [true, false]) {
+      env.set("S.exported", { id: "e1", library: "/lib", outDir: "/out", songs: 2, file: "/out/song_list.csv", tempo });
+      env.set("S.view", "exported");
+      env.run("render()");
+      const m = env.requests.length;
+      await env.click(env.button(env.app(), "Export again"));
+      again[tempo] = env.requests.slice(m).filter((r) => r.url === "/api/export").map((r) => r.body);
+    }
+    return { request, validation, again };
+  },
+});
+
 module.exports = cases;

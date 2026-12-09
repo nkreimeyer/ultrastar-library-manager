@@ -13,6 +13,7 @@ import (
 
 	"github.com/nkreimeyer/library-manager/check"
 	"github.com/nkreimeyer/library-manager/fixaudio"
+	"github.com/nkreimeyer/library-manager/fixtxt"
 )
 
 // runWithArgs calls run() with a fresh flag set, as if started with args.
@@ -43,6 +44,8 @@ func TestRunUsage(t *testing.T) {
 		{"-deep and -move-broken without -k", []string{"-s", lib, "-o", out, "-deep", "-move-broken"}, exitUsage},
 		{"-move-bad-audio without -a", []string{"-s", lib, "-o", out, "-move-bad-audio"}, exitUsage},
 		{"-move-bad-audio=false without -a", []string{"-s", lib, "-o", out, "-move-bad-audio=false"}, exitUsage},
+		{"-unknown-tags without -t", []string{"-s", lib, "-o", out, "-t=false", "-unknown-tags"}, exitUsage},
+		{"-unknown-tags=false without -t", []string{"-s", lib, "-o", out, "-t=false", "-unknown-tags=false"}, exitUsage},
 		{"check with its options", []string{"-s", lib, "-o", out, "-k", "-deep", "-move-broken", "-t=false", "-c=false"}, exitOK},
 	}
 	for _, tt := range tests {
@@ -59,7 +62,7 @@ func TestRunUsage(t *testing.T) {
 
 func TestModuleOrder(t *testing.T) {
 	var names []string
-	for _, m := range moduleList(true, true, true, false, true, check.Options{}, fixaudio.Options{}, nil) {
+	for _, m := range moduleList(true, true, true, false, true, fixtxt.DefaultOptions(), check.Options{}, fixaudio.Options{}, nil) {
 		names = append(names, m.name)
 		if m.enabled != (m.name != "fixvideos") {
 			t.Errorf("%s enabled = %v", m.name, m.enabled)

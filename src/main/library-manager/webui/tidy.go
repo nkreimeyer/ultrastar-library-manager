@@ -19,22 +19,24 @@ import (
 	"github.com/nkreimeyer/library-manager/mediacache"
 	"github.com/nkreimeyer/library-manager/mediatools"
 	"github.com/nkreimeyer/library-manager/organize"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 // tidyOptions are the choices of the "Tidy up my library" options screen. A tidy-up is a
 // dedupe run with the per-library modules around it, all in one job on one fsops.Ops, so
 // the check (a dry run) sees the text fixes and moves the dedupe step would see.
 type tidyOptions struct {
-	UTF8      bool `json:"utf8"`      // fixtxt: song texts to UTF-8
-	FileTags  bool `json:"fileTags"`  // fixtxt: the tags naming files (#MP3, #VIDEO, #COVER, …)
-	FillTags  bool `json:"fillTags"`  // fixtxt: a missing #ARTIST/#TITLE from the folder name
-	Leftovers bool `json:"leftovers"` // fixtxt (extra song txts), cleanup: files no song uses to extra-files/
-	Folders   bool `json:"folders"`   // fixtxt, cleanup: folders without a song to invalid/
-	Broken    bool `json:"broken"`    // dedupe: songs with errors to invalid/ (without it they stay and are listed)
-	Dedupe    bool `json:"dedupe"`    // dedupe: duplicates to duplicates/
-	Audio     bool `json:"audio"`     // fixaudio
-	BadAudio  bool `json:"badAudio"`  // fixaudio: songs with unusable audio to invalid/ (only with Audio)
-	Video     bool `json:"video"`     // fixvideos
+	UTF8      bool `json:"utf8"`        // fixtxt: song texts to UTF-8
+	FileTags  bool `json:"fileTags"`    // fixtxt: the tags naming files (#MP3, #VIDEO, #COVER, …)
+	FillTags  bool `json:"fillTags"`    // fixtxt: a missing #ARTIST/#TITLE from the folder name
+	Unknown   bool `json:"unknownTags"` // fixtxt: header tags Melody Mania does not know out of the txt (into the song's metadata file)
+	Leftovers bool `json:"leftovers"`   // fixtxt (extra song txts), cleanup: files no song uses to extra-files/
+	Folders   bool `json:"folders"`     // fixtxt, cleanup: folders without a song to invalid/
+	Broken    bool `json:"broken"`      // dedupe: songs with errors to invalid/ (without it they stay and are listed)
+	Dedupe    bool `json:"dedupe"`      // dedupe: duplicates to duplicates/
+	Audio     bool `json:"audio"`       // fixaudio
+	BadAudio  bool `json:"badAudio"`    // fixaudio: songs with unusable audio to invalid/ (only with Audio)
+	Video     bool `json:"video"`       // fixvideos
 }
 
 // The steps of a job, in the order they run (the CLI's module order, with the song step
@@ -55,7 +57,7 @@ func (t *tidyOptions) steps(dryRun bool) []string {
 		return []string{stepSongs}
 	}
 	var s []string
-	if t.UTF8 || t.FileTags || t.FillTags || t.Leftovers || t.Folders {
+	if t.UTF8 || t.FileTags || t.FillTags || t.Unknown || t.Leftovers || t.Folders {
 		s = append(s, stepText)
 	}
 	if t.Leftovers || t.Folders {
@@ -150,6 +152,9 @@ func plannedChanges(cfg config.Config, ops *fsops.Ops) tidyPlan {
 		return r, true
 	}
 	for _, w := range ops.PlannedWrites() {
+		if songmeta.IsMetaFile(filepath.Base(w)) {
+			continue // the record of a txt's removed tags; the txt itself is listed
+		}
 		if r, ok := rel(w); ok { // reports go to the output folder
 			p.TextFiles = append(p.TextFiles, r)
 		}
@@ -220,7 +225,8 @@ func (r *stepRun) run() ([]stepResult, error) {
 			log.Infof("Fixing song texts")
 			err = fixtxt.RunWith(modCfg, r.ops, fixtxt.Options{
 				Encoding: t.UTF8, FileTags: t.FileTags, FillTags: t.FillTags, DuplicateTxts: t.Leftovers, MoveBroken: t.Folders, Extensions: t.FileTags,
-				Ctx: r.ctx, Progress: progress(stepText),
+				UnknownTags: t.Unknown,
+				Ctx:         r.ctx, Progress: progress(stepText),
 			})
 		case stepCleanup:
 			log.Infof("Setting aside leftover files and empty folders")

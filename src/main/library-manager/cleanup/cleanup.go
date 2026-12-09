@@ -14,6 +14,7 @@ import (
 
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	"github.com/nkreimeyer/library-manager/utils"
 
 	log "github.com/sirupsen/logrus"
@@ -230,7 +231,8 @@ func handleFileCleanup(cfg config.Config, ops *fsops.Ops, songFolder string, fil
 
 // shouldConsider reports whether file is a candidate for removal at all. Only regular files
 // (or symlinks to them) are; folders, symlinks to folders, broken symlinks and special
-// files are left alone. usdb files and txt files (any case) are always kept. Temp files
+// files are left alone. usdb files, txt files (any case) and the song's metadata file
+// (songmeta.FileName) are always kept. Temp files
 // left behind by an interrupted run are not referenced, so they are moved to extra-files
 // like any other clutter; modules run one after another, so no temp file is in use while
 // cleanup runs.
@@ -243,6 +245,8 @@ func shouldConsider(dir string, file os.DirEntry) bool {
 		return false
 	case utils.IsTxtFile(name):
 		return false
+	case songmeta.IsMetaFile(name):
+		return false // the song's metadata file: the manager's own, it stays with the song
 	}
 	return true
 }

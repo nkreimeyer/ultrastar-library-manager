@@ -11,8 +11,10 @@ import (
 
 	"github.com/nkreimeyer/library-manager/check"
 	"github.com/nkreimeyer/library-manager/fixaudio"
+	"github.com/nkreimeyer/library-manager/fixtxt"
 
 	"github.com/nkreimeyer/library-manager/internal/testutil"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 // fileNames returns the names of the regular files directly in dir, sorted.
@@ -123,7 +125,7 @@ func TestModuleListEnabled(t *testing.T) {
 	}
 	for _, p := range patterns {
 		got := map[string]bool{}
-		for _, m := range moduleList(p[0], p[1], p[2], p[3], p[4], check.Options{}, fixaudio.Options{}, nil) {
+		for _, m := range moduleList(p[0], p[1], p[2], p[3], p[4], fixtxt.DefaultOptions(), check.Options{}, fixaudio.Options{}, nil) {
 			got[m.name] = m.enabled
 		}
 		want := map[string]bool{"fixtxt": p[0], "cleanup": p[1], "check": p[2], "fixvideos": p[3], "fixaudio": p[4]}
@@ -216,6 +218,32 @@ func TestRunPassesAudioOptions(t *testing.T) {
 		_, err := os.Stat(filepath.Join(out, "invalid", "A - B", "a.mp3"))
 		if (err == nil) != tt.moved {
 			t.Errorf("%v: song in invalid/ = %v, want %v", tt.flags, err == nil, tt.moved)
+		}
+	}
+}
+
+// -unknown-tags is on by default and reaches fixtxt; =false keeps the tags in the txt.
+func TestRunPassesUnknownTags(t *testing.T) {
+	for _, tt := range []struct {
+		flags []string
+		kept  bool
+	}{
+		{nil, false},
+		{[]string{"-unknown-tags=false"}, true},
+	} {
+		lib, out := t.TempDir(), t.TempDir()
+		txt := "#ARTIST:A\n#TITLE:B\n#MYNOTE:x\n#MP3:a.mp3\n#BPM:100\n: 0 1 0 la\nE\n"
+		testutil.WriteFiles(t, filepath.Join(lib, "A - B"), map[string]string{"song.txt": txt, "a.mp3": "audio"})
+		args := append([]string{"-s", lib, "-o", out, "-c=false"}, tt.flags...)
+		if got := runWithArgs(t, args...); got != exitOK {
+			t.Errorf("%v: exit code %d", tt.flags, got)
+		}
+		got := testutil.ReadFile(t, filepath.Join(lib, "A - B", "song.txt"))
+		if strings.Contains(got, "#MYNOTE") != tt.kept {
+			t.Errorf("%v: txt = %q, want #MYNOTE kept %v", tt.flags, got, tt.kept)
+		}
+		if testutil.Exists(filepath.Join(lib, "A - B", songmeta.FileName)) == tt.kept {
+			t.Errorf("%v: metadata file written = %v", tt.flags, !tt.kept)
 		}
 	}
 }

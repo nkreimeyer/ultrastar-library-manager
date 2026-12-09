@@ -92,7 +92,7 @@ const TASKS = {
   },
   export: {
     title: "Export the song list (CSV)",
-    desc: "Save a table of all songs for a spreadsheet: artist, title, year, genre, BPM, language, length and whether it is a duet.",
+    desc: "Save a table of all songs for a spreadsheet: artist, title, year, genre, the chart's BPM, the tempo if you like, language, length and whether it is a duet.",
     advanced: true,
   },
   organize: {
@@ -124,6 +124,8 @@ const TIDY_GROUPS = [
       hint: "Points #MP3, #VIDEO, #COVER and #BACKGROUND to the files that are really in the song folder, and gives files whose ending does not match what they are the right one (a PNG named .jpg becomes .png). Song texts in an older encoding are only fixed together with the UTF-8 conversion." },
     { key: "fillTags", label: "Fill in a missing artist or title",
       hint: "Taken from a song folder named “Artist - Title”. Karaoke programs skip songs without them. Like the file names, this needs the UTF-8 conversion for song texts in an older encoding." },
+    { key: "unknownTags", label: "Remove tags karaoke programs do not know",
+      hint: "Takes lines such as #MYNOTE: out of the song texts, so Melody Mania no longer warns about them. Nothing is lost: each removed line is kept in the hidden file .library-manager.json in the song folder. Like the file names, this needs the UTF-8 conversion for song texts in an older encoding." },
   ] },
   { title: "Clean up", options: [
     { key: "dedupe", label: "Set aside duplicates",
@@ -145,7 +147,7 @@ const TIDY_GROUPS = [
   ] },
 ];
 
-const TIDY_DEFAULTS = { utf8: true, fileTags: true, fillTags: true, dedupe: true, broken: true, folders: true, leftovers: true, audio: true, badAudio: true, video: false };
+const TIDY_DEFAULTS = { utf8: true, fileTags: true, fillTags: true, unknownTags: true, dedupe: true, broken: true, folders: true, leftovers: true, audio: true, badAudio: true, video: false };
 
 // Options that only change how another option works, and do nothing on their own.
 const TIDY_MODIFIERS = new Set(["badAudio"]);
@@ -207,6 +209,7 @@ const emptyForm = () => ({
   priority: false,
   ignoreThe: false,
   deep: false,
+  tempo: false,
   tidy: { ...TIDY_DEFAULTS },
 });
 
@@ -658,9 +661,14 @@ const SETUP = {
     resolvedText: SETUP_DEFAULT_RESOLVED,
     start: SETUP_CHECK_FIRST,
   },
-  export: readOnlyTask("It is only read, never changed. The list is saved in its output folder.",
-    { label: "Export", hint: SETUP_READ_ONLY_HINT, action: () => startJob("/api/export", organizeRequest()) },
-    "check", "The list is saved as song_list.csv in "),
+  export: {
+    ...readOnlyTask("It is only read, never changed. The list is saved in its output folder.",
+      { label: "Export", hint: SETUP_READ_ONLY_HINT, action: () => startJob("/api/export", organizeRequest()) },
+      "check", "The list is saved as song_list.csv in "),
+    tempo: true,
+    request: () => ({ ...formFolders(), tempo: advanced() && S.f.tempo }),
+    validateRequest: formFolders, // /api/check/validate knows no tempo
+  },
   organize: {
     fields: () => [tiersField("Folders to take songs from", "The songs are moved out of these folders."), folderField("New library folder", "library", "Can be a new, empty folder.")],
     sorting: true,
@@ -698,7 +706,8 @@ async function validate() {
     return;
   }
   try {
-    const res = await post(`/api/${taskSetup().validateRoute}/validate`, organizeRequest());
+    const setup = taskSetup();
+    const res = await post(`/api/${setup.validateRoute}/validate`, setup.validateRequest ? setup.validateRequest() : organizeRequest());
     if (seq !== validateSeq) return;
     S.resolved = res;
     S.resolveError = null;
@@ -780,6 +789,7 @@ function advancedOptions(setup) {
     opts.append(checkField("Sort “The …” by the next word (-ignore-the)", "ignoreThe", "“The Beatles” goes into B instead of T."));
   }
   if (setup.deep) opts.append(checkField("Decode every media file completely (-deep)", "deep", "Finds damaged audio and video, but is slow."));
+  if (setup.tempo) opts.append(checkField("Measure the tempo of each song (-tempo)", "tempo", "Listens to each song's audio for the Tempo (BPM) column. Needs ffmpeg; slow the first time, fast later (the results are kept)."));
   opts.append(h("div", { class: "field" }, h("div", { class: "label" }, "Output folder (-o)"),
     folderInput(S.f.out, (v) => setField("out", v), "Output folder"),
     h("p", { class: "hint" }, "Empty: organize-output next to the library.")));
@@ -953,10 +963,10 @@ function viewExported() {
   const frag = h("div");
   add(frag, h("h1", null, `${plural(x.songs, "song", "songs")} exported`));
   add(frag, h("p", null, "Saved as ", h("span", { class: "path" }, x.file), "."));
-  add(frag, h("p", { class: "muted" }, "The columns are separated by commas. A value that holds a comma or a double quote is put in double quotes (Crosby, Stills & Nash becomes “Crosby, Stills & Nash”), and a double quote inside it is written twice. Spreadsheets read this correctly. The length is in seconds, up to the end of the last note. In a spreadsheet with German settings, use the import (not a double-click) and choose the comma as separator."));
+  add(frag, h("p", { class: "muted" }, `The columns are separated by commas. A value that holds a comma or a double quote is put in double quotes (Crosby, Stills & Nash becomes “Crosby, Stills & Nash”), and a double quote inside it is written twice. Spreadsheets read this correctly. The length is in seconds, up to the end of the last note. Chart BPM is the #BPM of the song file: it sets the note grid and is usually a multiple of the real tempo (most often twice it).${x.tempo ? " Tempo (BPM) is the tempo measured in the audio; it can be half or double what you would tap, and it is empty for a song without a clear beat." : ""} In a spreadsheet with German settings, use the import (not a double-click) and choose the comma as separator.`));
   add(frag, h("div", { class: "actions" },
     h("a", { class: "btn primary", href: `/api/export/download?id=${encodeURIComponent(x.id)}`, download: "song_list.csv" }, "Download the CSV"),
-    h("button", { class: "btn", type: "button", onclick: () => startJob("/api/export", { library: x.library, out: x.outDir }) }, "Export again"),
+    h("button", { class: "btn", type: "button", onclick: () => startJob("/api/export", { library: x.library, out: x.outDir, tempo: x.tempo }) }, "Export again"),
     h("button", { class: "btn", type: "button", onclick: () => {
       S.view = "setup";
       S.notice = null;
@@ -1607,7 +1617,7 @@ const excludedItem = (s) => h("li", null,
 function tidyFilesSection(t) {
   const pathItem = (r) => h("li", null, h("span", { class: "path" }, r));
   const files = h("ul", { class: "tally" });
-  if (t.options.utf8 || t.options.fileTags || t.options.fillTags) {
+  if (t.options.utf8 || t.options.fileTags || t.options.fillTags || t.options.unknownTags) {
     files.append(tallyItem("text", "library", t.textFiles.length, t.textFiles.length === 1 ? "song text is fixed" : "song texts are fixed",
       () => cappedList(t.textFiles, pathItem, "text")));
   }

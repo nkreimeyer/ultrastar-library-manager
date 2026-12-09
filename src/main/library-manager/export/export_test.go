@@ -25,7 +25,7 @@ func TestFromTxt(t *testing.T) {
 	s := parse(t, "#ARTIST: Queen \n#TITLE:Bohemian Rhapsody\n#YEAR:1975\n#GENRE:Rock\n#BPM:300,5\n#GAP:2000\n#LANGUAGE:English\n: 0 4 0 a\n: 596 4 0 b\nE\n")
 	got := FromTxt("/lib/Q/Queen - Bohemian Rhapsody", s)
 	want := Song{Folder: got.Folder, Artist: "Queen", Title: "Bohemian Rhapsody", Year: "1975", Genre: "Rock",
-		BPM: "300.5", Language: "English", LengthSec: 2 + 30, HasLength: true}
+		BPM: "300.5", chartBPM: 300.5, Language: "English", LengthSec: 2 + 30, HasLength: true}
 	// 600 beats at 300.5 BPM = 600*60/(300.5*4) = 29.95 s, +2 s = 31.95 s -> 32 s.
 	if got != want {
 		t.Errorf("FromTxt = %+v, want %+v", got, want)
@@ -40,8 +40,14 @@ func TestFromTxtMissingData(t *testing.T) {
 	}
 	// A BPM that is no number stays as written; a BPM of 0 gives no length.
 	got = FromTxt("/lib/x", parse(t, "#ARTIST:A\n#TITLE:T\n#BPM:fast\n: 0 4 0 a\nE\n"))
-	if got.BPM != "fast" || got.HasLength {
+	if got.BPM != "fast" || got.chartBPM != 0 || got.HasLength {
 		t.Errorf("FromTxt(bpm fast) = %+v", got)
+	}
+	// A #BPM of 0 or below is shown, but is no chart tempo to snap to.
+	for _, bpm := range []string{"0", "-120"} {
+		if got = FromTxt("/lib/x", parse(t, "#ARTIST:A\n#TITLE:T\n#BPM:"+bpm+"\n")); got.BPM != bpm || got.chartBPM != 0 {
+			t.Errorf("FromTxt(bpm %s) = %+v", bpm, got)
+		}
 	}
 }
 
@@ -60,16 +66,16 @@ func TestFromTxtDuet(t *testing.T) {
 // reader gets the original values back.
 func TestWriteCSVQuoting(t *testing.T) {
 	songs := []Song{
-		{Artist: "Crosby, Stills & Nash", Title: `He said "Hi"`, Year: "1969", BPM: "120", LengthSec: 185, HasLength: true, Duet: true},
+		{Artist: "Crosby, Stills & Nash", Title: `He said "Hi"`, Year: "1969", BPM: "120", Tempo: "60", LengthSec: 185, HasLength: true, Duet: true},
 		{Artist: "AC/DC", Title: "Back In Black", Genre: "Hard Rock, Blues"},
 	}
 	var buf bytes.Buffer
 	if err := WriteCSV(&buf, songs, false); err != nil {
 		t.Fatal(err)
 	}
-	want := "Artist,Title,Year,Genre,BPM,Language,Length (s),Duet\n" +
-		`"Crosby, Stills & Nash","He said ""Hi""",1969,,120,,185,yes` + "\n" +
-		`AC/DC,Back In Black,,"Hard Rock, Blues",,,,no` + "\n"
+	want := "Artist,Title,Year,Genre,Chart BPM,Tempo (BPM),Language,Length (s),Duet\n" +
+		`"Crosby, Stills & Nash","He said ""Hi""",1969,,120,60,,185,yes` + "\n" +
+		`AC/DC,Back In Black,,"Hard Rock, Blues",,,,,no` + "\n"
 	if buf.String() != want {
 		t.Errorf("CSV =\n%s\nwant\n%s", buf.String(), want)
 	}
@@ -132,7 +138,7 @@ func TestRunSortsAndSkipsNonSongs(t *testing.T) {
 		t.Errorf("order = %s", got)
 	}
 	// 10 notes of 2 beats at 300 BPM, the last ends at beat 38 -> 38*60/(300*4) = 1.9 s.
-	if r := rows[1]; r[2] != "2000" || r[4] != "300" || r[6] != "2" || r[7] != "no" {
+	if r := rows[1]; r[2] != "2000" || r[4] != "300" || r[5] != "" || r[7] != "2" || r[8] != "no" {
 		t.Errorf("row = %q", r)
 	}
 }

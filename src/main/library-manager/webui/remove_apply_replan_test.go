@@ -23,7 +23,7 @@ func TestRemoveApplyPlanChangedTruncated(t *testing.T) {
 	id := s.wait().Result.(map[string]any)["analysis"].(string)
 	writeSong(t, filepath.Join(lib, "A", "ABBA - Mamma Mia"), "ABBA", "Mamma Mia", nil)
 	writeSong(t, filepath.Join(lib, "A", "ABBA - Fernando"), "ABBA", "Fernando", nil)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 	s.do("POST", "/api/remove/apply", map[string]any{"analysis": id}, &j)
 	j = s.wait()
 	if j.State != stateFailed || j.Stats.Moved != 0 || !strings.Contains(j.Error, "2 song(s) would be handled differently") {
@@ -32,7 +32,7 @@ func TestRemoveApplyPlanChangedTruncated(t *testing.T) {
 	if len(j.Details) != 2 || !strings.HasPrefix(j.Details[0], "now removed: ") || j.Details[1] != "… and 1 more" {
 		t.Errorf("details = %q", j.Details)
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Error("a changed plan moved something")
 	}
 }
@@ -86,7 +86,7 @@ func TestRemoveApplyPlanChangedNoLongerRemoved(t *testing.T) {
 func TestRemoveApplyStoppedDuringReplan(t *testing.T) {
 	s := newTestServer(t)
 	lib, out := removeLibrary(t)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 	var j Job
 	s.do("POST", "/api/remove/analyse", removeRequest{Library: lib, Out: out, Patterns: "ABBA"}, &j)
 	id := s.wait().Result.(map[string]any)["analysis"].(string)
@@ -109,7 +109,7 @@ func TestRemoveApplyStoppedDuringReplan(t *testing.T) {
 	if armed.Load() {
 		t.Fatal("the stop never happened: the hook saw no planned move")
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Error("a song was moved")
 	}
 	var v struct {

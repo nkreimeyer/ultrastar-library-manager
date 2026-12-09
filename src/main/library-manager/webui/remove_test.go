@@ -47,7 +47,7 @@ func TestRemoveValidate(t *testing.T) {
 func TestRemoveFlow(t *testing.T) {
 	s := newTestServer(t)
 	lib, out := removeLibrary(t)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 	q := removeRequest{Library: lib, Out: out, Patterns: "ABBA\nartist: Nobody\n"}
 
 	var j Job
@@ -58,7 +58,7 @@ func TestRemoveFlow(t *testing.T) {
 	if j.State != stateDone || !j.DryRun {
 		t.Fatalf("analyse job: %+v", j)
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Fatal("the check changed the library")
 	}
 	id := j.Result.(map[string]any)["analysis"].(string)
@@ -102,7 +102,7 @@ func TestRemoveFlow(t *testing.T) {
 	if j = s.wait(); j.State != stateDone || j.Stats.Moved != 2 {
 		t.Fatalf("undo job: %+v", j)
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Error("the library is not as before the undo")
 	}
 }
@@ -168,7 +168,7 @@ func TestRemoveApplyProgressStartsAgain(t *testing.T) {
 func TestRemoveApplyStoppedBeforeMoves(t *testing.T) {
 	s := newTestServer(t)
 	lib, out := removeLibrary(t)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 	var j Job
 	s.do("POST", "/api/remove/analyse", removeRequest{Library: lib, Out: out, Patterns: "ABBA"}, &j)
 	j = s.wait()
@@ -185,7 +185,7 @@ func TestRemoveApplyStoppedBeforeMoves(t *testing.T) {
 	if j.State != stateCancelled || j.Stats.Moved != 0 {
 		t.Fatalf("stopped apply: %+v", j)
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Fatal("the stopped apply changed the library")
 	}
 	if got := s.do("POST", "/api/remove/apply", map[string]any{"analysis": id}, &j); got != http.StatusAccepted {
@@ -205,7 +205,7 @@ func TestRemoveApplyStoppedBeforeMoves(t *testing.T) {
 func TestRemoveApplyStopped(t *testing.T) {
 	s := newTestServer(t)
 	lib, out := removeLibrary(t)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 	var j Job
 	s.do("POST", "/api/remove/analyse", removeRequest{Library: lib, Out: out, Patterns: "ABBA"}, &j)
 	j = s.wait()
@@ -231,7 +231,7 @@ func TestRemoveApplyStopped(t *testing.T) {
 	if j = s.wait(); j.State != stateDone || j.Stats.Moved != 1 {
 		t.Fatalf("undo job: %+v", j)
 	}
-	if !maps.Equal(testutil.Tree(t, lib), before) {
+	if !maps.Equal(libTree(t, lib), before) {
 		t.Error("the undo did not restore the library")
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/internal/testutil"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 func newConfig(t *testing.T, lib string, dry bool) config.Config {
@@ -635,5 +636,43 @@ func TestRunDryRunReadsPlannedTxt(t *testing.T) {
 				t.Error("dry run modified the library")
 			}
 		})
+	}
+}
+
+// Record keeps the result in the song's metadata file: once, again only when it changed,
+// before -move-broken moves the folder; a dry run only plans it.
+func TestRunRecord(t *testing.T) {
+	withoutFFmpeg(t)
+	lib := t.TempDir()
+	testutil.WriteFiles(t, lib, map[string]string{
+		"Good/song.txt": song("song.mp3", 10), "Good/song.mp3": "x",
+		"Bad/song.txt": song("missing.mp3", 10), "Bad/other.mp3": "x",
+	})
+	before := testutil.Snapshot(t, lib)
+	dry := newConfig(t, lib, true)
+	ops, _ := run(t, dry, Options{Record: true})
+	if testutil.Snapshot(t, lib) != before || ops.Stats().Written != 2 {
+		t.Errorf("dry run: library changed or %d planned writes, want 2", ops.Stats().Written)
+	}
+
+	cfg := newConfig(t, lib, false)
+	ops, _ = run(t, cfg, Options{Record: true})
+	if st := ops.Stats(); st.Written != 2 || st.Failed != 0 {
+		t.Errorf("stats = %+v", st)
+	}
+	m, err := songmeta.Read(nil, filepath.Join(lib, "Good"))
+	if err != nil || m.Check == nil || m.Check.Broken || m.Check.Media || m.Check.Checked == "" {
+		t.Errorf("Good: %+v, %v", m.Check, err)
+	}
+	// Unchanged results are not written again.
+	if ops, _ = run(t, cfg, Options{Record: true}); ops.Stats().Written != 0 {
+		t.Errorf("second run wrote %d files", ops.Stats().Written)
+	}
+	// The record travels with a moved broken song.
+	run(t, cfg, Options{Record: true, MoveBroken: true})
+	m, err = songmeta.Read(nil, filepath.Join(cfg.InvalidDir(), "Bad"))
+	if err != nil || m.Check == nil || !m.Check.Broken || len(m.Check.Findings) == 0 ||
+		m.Check.Findings[0].Code != "missing-file" || m.Check.Findings[0].File != "missing.mp3" || m.Check.Findings[0].Line == 0 {
+		t.Errorf("Bad: %+v, %v", m.Check, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/nkreimeyer/library-manager/internal/testutil"
 	"github.com/nkreimeyer/library-manager/mediacache"
 	"github.com/nkreimeyer/library-manager/organize"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 // dedupeLibrary is a library with one song in two versions (the one with a cover wins)
@@ -29,11 +31,17 @@ func dedupeLibrary(t *testing.T) (lib, out string) {
 }
 
 // libTree is testutil.Tree of the library without the media cache, the one file a check
-// (a dry run) may write there.
+// (a dry run) may write there, and without the songs' metadata files: an undo or a restore
+// puts the songs back and adds that move to their history (organize's history tests).
 func libTree(t *testing.T, lib string) map[string]string {
 	t.Helper()
 	tree := testutil.Tree(t, lib)
 	delete(tree, mediacache.FileName)
+	for k := range tree {
+		if songmeta.IsMetaFile(path.Base(k)) {
+			delete(tree, k)
+		}
+	}
 	return tree
 }
 
@@ -300,7 +308,7 @@ func TestOrganizeUndoStopped(t *testing.T) {
 	for _, name := range []string{"Abba", "Bee", "Cee", "Dee"} {
 		writeSong(t, filepath.Join(src, name+" - Song"), name, "Song", nil)
 	}
-	before := testutil.Tree(t, src)
+	before := libTree(t, src)
 	v := analyseOrganize(t, s, organizeRequest{Mode: "organize", Tiers: [][]string{{src}}, Library: lib, Out: out})
 	var j Job
 	s.do("POST", "/api/organize/apply", map[string]any{"analysis": v.ID}, &j)
@@ -334,7 +342,7 @@ func TestOrganizeUndoStopped(t *testing.T) {
 	if j = s.wait(); j.State != stateDone || j.Stats.Moved != 3 {
 		t.Errorf("second undo: %+v", j)
 	}
-	if !maps.Equal(testutil.Tree(t, src), before) {
+	if !maps.Equal(libTree(t, src), before) {
 		t.Error("the two undos did not restore the source")
 	}
 	s.do("POST", "/api/organize/history", folderRequest{Library: lib, Out: out}, &hist)

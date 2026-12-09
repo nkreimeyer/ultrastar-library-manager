@@ -17,6 +17,7 @@ import (
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/internal/testutil"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -78,6 +79,9 @@ func merge(ms ...map[string]string) map[string]string {
 
 // tree lists every entry below root: "dir/" for folders, "<path> <sha256>" for files.
 // A missing root gives nil.
+// tree lists root's folders and files with their content hashes. The songs' metadata files
+// (songmeta: the move history) are left out: undo puts the songs back, and the history
+// records it, so the folders differ by that file (history_test.go checks it).
 func tree(t *testing.T, root string) []string {
 	t.Helper()
 	if _, err := os.Stat(root); os.IsNotExist(err) {
@@ -90,6 +94,9 @@ func tree(t *testing.T, root string) []string {
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
+		if songmeta.IsMetaFile(d.Name()) {
+			return nil
+		}
 		if d.IsDir() {
 			out = append(out, rel+"/")
 			return nil

@@ -16,6 +16,7 @@ import (
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/mediacache"
 	"github.com/nkreimeyer/library-manager/organize"
+	"github.com/nkreimeyer/library-manager/songmeta"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -37,11 +38,11 @@ type module struct {
 // fixvideos, fixaudio. check reports on the songs as fixtxt and cleanup left them, and
 // with -move-broken removes broken songs before the slow re-encoding modules run. The
 // media modules share cache (nil = none).
-func moduleList(fixTxt, cleanupOn, checkOn, videos, audio bool, checkOpts check.Options, audioOpts fixaudio.Options, cache *mediacache.Cache) []module {
+func moduleList(fixTxt, cleanupOn, checkOn, videos, audio bool, txtOpts fixtxt.Options, checkOpts check.Options, audioOpts fixaudio.Options, cache *mediacache.Cache) []module {
 	audioOpts.Cache = cache
 	checkOpts.Cache = cache
 	return []module{
-		{"fixtxt", fixTxt, fixtxt.Run},
+		{"fixtxt", fixTxt, func(cfg config.Config, ops *fsops.Ops) error { return fixtxt.RunWith(cfg, ops, txtOpts) }},
 		{"cleanup", cleanupOn, cleanup.Run},
 		{"check", checkOn, func(cfg config.Config, ops *fsops.Ops) error { return check.Run(cfg, ops, checkOpts) }},
 		{"fixvideos", videos, func(cfg config.Config, ops *fsops.Ops) error {
@@ -91,6 +92,7 @@ func run() int {
 	moveBroken := flag.Bool("move-broken", false, "With -k: move songs with errors to invalid/")
 	runFixVideos := flag.Bool("m", false, "Run the video-fixing and re-encoding module")
 	runFixAudio := flag.Bool("a", false, "Run the audio-fixing and re-encoding module")
+	unknownTags := flag.Bool("unknown-tags", true, "With -t: remove header tags Melody Mania does not know from the song txts; they are kept in the song's "+songmeta.FileName+" (disable with -unknown-tags=false)")
 	moveBadAudio := flag.Bool("move-bad-audio", true, "With -a: move songs whose audio is unreadable or damaged (loud clicks) to invalid/ (disable with -move-bad-audio=false)")
 	noCache := flag.Bool("no-cache", false, "Probe every media file again: neither read nor write the media cache ("+mediacache.FileName+" in -s)")
 	logLevel := flag.String("v", "info", "Log level (debug, info, warn, error)")
@@ -110,6 +112,9 @@ func run() int {
 
 	if (*deepCheck || *moveBroken) && !*runCheck {
 		return usageError(out, flag.Usage, "-deep and -move-broken only apply to the check module; add -k to run it.")
+	}
+	if flagSet("unknown-tags") && !*runFixTxt {
+		return usageError(out, flag.Usage, "-unknown-tags only applies to the text module; it runs unless -t=false.")
 	}
 	if flagSet("move-bad-audio") && !*runFixAudio {
 		return usageError(out, flag.Usage, "-move-bad-audio only applies to the audio module; add -a to run it.")
@@ -146,8 +151,10 @@ func run() int {
 			log.Infof("Dry run: only the media cache %s is updated", cache.Path())
 		}
 	}
-	modules := moduleList(*runFixTxt, *runCleanup, *runCheck, *runFixVideos, *runFixAudio,
-		check.Options{Deep: *deepCheck, MoveBroken: *moveBroken}, fixaudio.Options{MoveBadAudio: *moveBadAudio}, cache)
+	txtOpts := fixtxt.DefaultOptions()
+	txtOpts.UnknownTags = *unknownTags
+	modules := moduleList(*runFixTxt, *runCleanup, *runCheck, *runFixVideos, *runFixAudio, txtOpts,
+		check.Options{Deep: *deepCheck, MoveBroken: *moveBroken, Record: true}, fixaudio.Options{MoveBadAudio: *moveBadAudio}, cache)
 
 	moduleErrors := 0
 	for _, m := range modules {

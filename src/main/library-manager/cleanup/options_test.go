@@ -12,6 +12,7 @@ import (
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
 	"github.com/nkreimeyer/library-manager/internal/testutil"
+	"github.com/nkreimeyer/library-manager/songmeta"
 )
 
 // optionsLibrary holds a song with a leftover file and a near-empty folder.
@@ -208,4 +209,15 @@ func TestRunWithoutBrokenFoldersMovesHiddenClutter(t *testing.T) {
 	testutil.WriteFiles(t, cfg.SongDir, map[string]string{"TxtOnly/Song.txt": songTxt, "TxtOnly/.DS_Store": "x"})
 	runWith(t, cfg, Options{LeftoverFiles: true})
 	checkTrees(t, cfg.SongDir, cfg.ExtraFilesDir(), []string{"TxtOnly/Song.txt"}, []string{"TxtOnly/.DS_Store"})
+}
+
+// The song's metadata file (songmeta) is no leftover: it stays next to the song txt.
+func TestRunKeepsSongMetadata(t *testing.T) {
+	cfg := newEnv(t, false)
+	testutil.WriteFiles(t, cfg.SongDir, map[string]string{
+		"Song/Song.txt": songTxt, "Song/song.mp3": "audio", "Song/" + songmeta.FileName: "{}", "Song/.other.json": "x",
+	})
+	runWith(t, cfg, DefaultOptions())
+	checkTrees(t, cfg.SongDir, cfg.ExtraFilesDir(),
+		[]string{"Song/" + songmeta.FileName, "Song/Song.txt", "Song/song.mp3"}, []string{"Song/.other.json"})
 }

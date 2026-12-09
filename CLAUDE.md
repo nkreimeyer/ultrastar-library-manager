@@ -25,8 +25,9 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               fails within launcherGrace (2 s) is logged and the UI starts in this process)
   organize_cmd.go             the organize, dedupe and add subcommands (organize.Mode): own FlagSet, -s tier lists, -undo, validation
   remove_cmd.go               the remove subcommand: -artist/-song/-from patterns, -undo
-  export_cmd.go               the export subcommand: -l, -o | -csv (not both, not inside the library), -bom; the CSV is a
-                              report written through a dry-run ops (the library is only read), exit 1 on failed operations
+  export_cmd.go               the export subcommand: -l, -o | -csv (not both, not inside the library), -bom, -tempo
+                              (-no-cache only with it); the CSV is a report written through a dry-run ops (the library is
+                              only read; with -tempo the media cache at -l is saved), exit 1 on failed operations
   cmd_common.go               the steps all commands share: usageError/leftoverError, setLogLevel (-v), subcommand
                               (FlagSet + -v: parse, undoFlag, checkUndoFolder), journaledRun (organize/dedupe/add/remove:
                               config or undo config, organize.Undo or PrepareOutDir + run, "<name> failed", summary line)
@@ -66,17 +67,25 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               ctx stops new items, a panic is recovered per item
   utils/songname.go           TagsFromFolderName: obvious #ARTIST/#TITLE fills from "Artist - Title" folder names
   utils/image.go              image headers (JPEG/PNG/GIF via stdlib, own BMP/WebP readers), cover/background choice
+  songmeta/                   the hidden per-song file FileName .library-manager.json: Meta{RemovedTags, Tempo, Check,
+                              History []Event}; Read/Update through ops (per-folder lock, write only on change, a file that
+                              does not parse is never overwritten: error + ops.Fail), unknown fields kept; Now is a test seam
+  songtxt/known.go            KnownTag: the header tags Melody Mania knows (its list; anything else gives its "Unknown header field")
   songtxt/                    UltraStar txt parser (tags, notes, breaks, duets, RELATIVE, B lines, BeatToMs); pure;
                               the shared rules: IsBodyLine (end of header), LineSpans (line numbering), IsDuet
   fixtxt/                     dedupe song txts, decode → UTF-8, fix the seven file tags (utils.FileTags), fill #ARTIST/#TITLE from the folder name,
                               rename referenced media whose extension does not fit their content (fixExtensions: after the
                               txt is written, MoveTo + FileReferenceReplacement, renamed back if the txt write fails);
-                              RunWith(Options{Encoding, FileTags, FillTags, DuplicateTxts, MoveBroken, Extensions, Ctx, Progress}) (Run = all on;
+                              drop header tags Melody Mania does not know (UnknownTags: dropUnknownTags with songtxt.KnownTag;
+                              the removed lines go to songmeta first, keepRemovedTags: no record = txt not written);
+                              RunWith(Options{Encoding, FileTags, FillTags, UnknownTags, DuplicateTxts, MoveBroken, Extensions, Ctx, Progress}) (Run = all on;
                               the UI's fileTags sets Extensions);
                               with Encoding off a txt that is not UTF-8 is never written (every write is UTF-8)
-  cleanup/                    move unreferenced files to extra-files/, near-empty folders to invalid/;
+  cleanup/                    move unreferenced files to extra-files/ (never songmeta.FileName), near-empty folders to invalid/;
                               RunWith(Options{LeftoverFiles, BrokenFolders, Ctx, Progress})
   check/                      broken-song detection: analyze.go (pure), probe.go (ffprobe/ffmpeg), report.go;
+                              Options.Record (CLI -k only, not the UI's dry-run check): the result into songmeta (recordCheck,
+                              written only when it changed, before MoveBroken so it travels with the folder);
                               inspect.go: Inspector (one folder -> findings, broken, MediaSummary), used by Run and organize
   fixvideos/                  ffmpeg: re-encode to H.264 mp4, downscale to fit 1920x1080, strip audio, flag corrupt files (tagged, idempotent)
   fixaudio/                   ffmpeg: downmix to stereo, peak-normalize to -3 dB, originals kept (tagged, idempotent)
@@ -104,7 +113,8 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               with MoveBroken, not journaled so not covered by undo; every apply (check, organize/dedupe/add/tidy,
                               remove) counts as applied only once its job changed something or finished (claimApply at the
                               start, markApplied at the end): a stop or failure before any change can be retried),
-                              export.go (the Export task, advanced mode only: POST /api/export writes <out>/song_list.csv as a job;
+                              export.go (the Export task, advanced mode only: POST /api/export writes <out>/song_list.csv as a job,
+                              with tempo (app.js: advanced option, validated without it) the cache at the library;
                               GET /api/export/download?id= serves the newest export's file, never a path from the request),
                               overview.go (the overview job: songs, size, video/picture counts, songs per top folder, what is set aside; names and sizes, and whether a song txt is there;
                               what could not be read is counted as unreadable, never as a folder without a song txt),
@@ -122,7 +132,8 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               re-plans as a dry run and stops if the removed songs differ (less the reviewer's "keep" list,
                               organize.RemoveOptions.Keep); undo is the shared organize undo;
                               the job's Ctx and Progress reach RemoveOptions, a stop ends the job cancelled),
-                              tidy.go (the tidy-up options and stepRun: the steps of one job on one ops),
+                              tidy.go (the tidy-up options and stepRun: the steps of one job on one ops; unknownTags =
+                              fixtxt's UnknownTags; plannedChanges leaves out songmeta writes),
                               static/ (index.html, style.css, app.js, icon.svg: embedded, no build step);
                               appjs_test.go: TestAppJS and TestAppJSFixes run testdata/appjs_check.js and appjs_check_fixes.js
                               with node (skipped without node: app.js in a vm with a fake DOM and fetch), TestAppJSFieldNames
@@ -132,9 +143,19 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               <area>.json (`--update` writes them, `--area` runs one); they pin the behaviour of the
                               complex view functions, so a refactor of app.js must leave every value as it is
   export/                     the CSV song list (export.go): Collect (discovery, txt read through ops, sorted by FoldString of
-                              artist/title), FromTxt (a row from a parsed txt: tags, BPM with a dot, Length = end of the last
+                              artist/title), FromTxt (a row from a parsed txt: tags, Chart BPM with a dot, Length = end of the last
                               note via BeatToMs in whole seconds, Duet = IsDuet), WriteCSV (encoding/csv = RFC 4180 quoting,
-                              optional UTF-8 BOM), Run (WriteReport). Txt only, no ffprobe, no cache
+                              optional UTF-8 BOM), Run (WriteReport). Txt only, no ffprobe; Options.Tempo (Run requires
+                              ffmpeg) fills Tempo (BPM): tempo.Measure of the main audio (mainAudio: #AUDIO, else #MP3, never
+                              a stem), then tempo.Snap to #BPM; a *tempo.FileError is a warning, other errors ops.Fail;
+                              the result goes into songmeta (recordTempo, only on a change): the export's ops is a real
+                              one (CLI and UI), the library's only writes are these files and the media cache
+  tempo/                      the tempo of the music (#BPM is a chart grid, a multiple of it): estimate.go (pure: Analyze =
+                              OnsetEnvelope (11025 Hz mono, FFT 1024/hop 128, 36 log bands, spectral flux minus a 1 s mean) +
+                              Estimate (autocorrelation, 4 harmonics, log-normal prior at 120 BPM, 50–220 BPM, confidence
+                              < MinConfidence = no tempo; octave errors possible), Snap (#BPM / 1,2,3,4,6,8 within 3 %));
+                              measure.go: Decode (ffmpeg f32le, first MaxSeconds, Detach, FileFailure/ReadError/SystemError
+                              rules), Measure (through the cache, kind export.tempo/1: the estimate before Snap, or a FileError)
   organize/                   organize/dedupe/add: name.go (Bucket, FolderName, NameKey), key.go (SongKey, LooseKey, StripCopySuffix),
                               content.go (ContentHash, union-find joining of groups by content),
                               remove.go (Pattern, ParsePatternFile, planRemove (pure), Remove, remove_plan.json/.txt),
@@ -143,7 +164,10 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
                               the reviewer treats as one song; Review.ReplanWith; the UI's "Same song" on a Similar pair);
                               setup.go (NewConfig per Mode, NewUndoConfig, NewOptions: shared by the CLI and the UI;
                               dedupe drops -priority/-ignore-the), quality.go (keeper order), plan.go (MakePlan, orderMoves; pure), organize.go (Run, Undo),
-                              journal.go (organize-journal.jsonl), report.go (organize_plan.json/.txt;
+                              journal.go (organize-journal.jsonl), history: every completed song-folder move (applier.recordMove
+                              after journalMove, action = mode or "remove"; Restore "restore", only folders; Undo "undo",
+                              recordUndo: a swap's two moves through a .organize-tmp-* name are one event, viaTemp),
+                              report.go (organize_plan.json/.txt;
                               writeReportFiles also writes remove_plan.*), compare.go (PlanDiff, ErrPlanChanged: the
                               Review hook's plan comparison), restore.go (ListSetAside, Restore, RestoreRef, SetAsideItem:
                               the set-aside listing and restore, journaled)
@@ -185,7 +209,7 @@ cd ../../../test-assets && ./mybin -s songs -n     # dry run; outputs go to test
 ```
 
 Flags: `-s <songdir>` (required) · `-o <outdir>` (default `sanitizer-output/` next to the resolved `-s`) ·
-`-n` dry run · `-t` fixtxt (default **on**) · `-c` cleanup (default **on**) · `-k` check
+`-n` dry run · `-t` fixtxt (default **on**; `-unknown-tags`, default **on**, only with `-t`) · `-c` cleanup (default **on**) · `-k` check
 (`-deep`, `-move-broken` only with `-k`) · `-m` fixvideos · `-a` fixaudio (`-move-bad-audio`,
 default **on**, only with `-a`) · `-no-cache` · `-v <level>`.
 Order is always fixtxt → cleanup → check → fixvideos → fixaudio. Bool
@@ -226,6 +250,10 @@ Same exit codes and leftover-argument rule.
   conversion with `ops.Remove`, and only after the txt references the new file. organize
   moves only (`<out>/duplicates/<label>/`, `<out>/invalid/<label>/`, the library), journals
   every move, and its undo removes only the empty folders its run created.
+- **Song metadata** (`songmeta`, `.library-manager.json` in a song folder) is the one place
+  modules record per-song facts; write it only through `songmeta.Update` (ops, only on a
+  change). It is a library write like any other: dry runs only plan it. Tests that compare a
+  library before and after an undo leave it out (organize's `tree`).
 - **Dry-run** must leave `cfg.SongDir` byte-identical. Probes (ffprobe, volumedetect) are
   fine. Planned media changes are recorded with `ops.PlanReplace`. The one exception is the
   media cache file in the library root (`mediacache.FileName`, written by
@@ -487,7 +515,8 @@ Same exit codes and leftover-argument rule.
 - mediacache: callers open one cache per run at the library root and save it at the end,
   also after a dry run, a failed module or a stop (the CLI only with `-k`/`-m`/`-a`, at
   `-s`; organize/dedupe/add at `-l`, not for `-undo` and `remove`; the UI's `stepRun` for
-  the whole job if it has a song or media step, and both check jobs at the library);
+  the whole job if it has a song or media step, both check jobs at the library, and
+  `export -tempo`/the UI export with tempo at the library);
   `-no-cache` opens none. A nil `*Cache`
   disables it everywhere. A file is unchanged if (path, size, mtime ns) equal the stored
   ones; a path miss (or a stale entry) looks up the secondary index (base name, size, mtime
@@ -501,7 +530,7 @@ Same exit codes and leftover-argument rule.
   at Open disables the cache for the same reason, and so does a tool that is found but whose
   `-version` run fails, with a warning; a missing tool still counts as version ""). Kinds carry a version (`probe/1`,
   `check.media/2` (probe result incl. measured duration, or the error message),
-  `check.decode/1` (`-deep`), `fixaudio.peak/3` (with the decoded length and the decoder-damage flag; the highest of the per-graph peaks), `fixvideos.packets/2` (`V:0`)): a change in how a
+  `check.decode/1` (`-deep`), `fixaudio.peak/3` (with the decoded length and the decoder-damage flag; the highest of the per-graph peaks), `fixvideos.packets/2` (`V:0`), `export.tempo/1`): a change in how a
   result is computed bumps the kind. `mediacache.Probe` caches successes (with `Log`) and
   `*mediatools.ProbeError` (rebuilt with a plain `Err` of the same message); never
   `ErrNotRun`, ctx errors, parse errors, tool failures or stopped runs. A failure is only
@@ -698,7 +727,7 @@ Still open (roadmap items):
   a symlinked txt with a regular file; only fixtxt guards against it.
 - fixvideos: in a dry run, a re-encode that would come out larger is still planned as
   "re-encode + strip audio" (the real run falls back to a strip-only stream copy).
-- `-t`, `-c` and (with `-a`) `-move-bad-audio` are on by default.
+- `-t`, `-c`, (with `-t`) `-unknown-tags` and (with `-a`) `-move-bad-audio` are on by default.
 - organize: a keeper whose target is an existing non-song folder in the library (e.g. an
   emptied category named exactly `A/Artist - Title`) stays in place until that folder is
   removed by hand. Empty category folders left in the sources are counted, not removed.

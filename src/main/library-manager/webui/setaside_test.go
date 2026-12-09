@@ -14,7 +14,7 @@ import (
 func TestSetAsideBrowseAndRestore(t *testing.T) {
 	s := newTestServer(t)
 	lib, out := removeLibrary(t)
-	before := testutil.Tree(t, lib)
+	before := libTree(t, lib)
 
 	var j Job
 	s.do("POST", "/api/remove/analyse", removeRequest{Library: lib, Out: out, Patterns: "ABBA"}, &j)
@@ -73,7 +73,7 @@ func TestSetAsideBrowseAndRestore(t *testing.T) {
 		t.Fatalf("restore job: %+v", j)
 	}
 	delete(before, "") // the library is as before, plus nothing
-	if got := testutil.Tree(t, lib); !maps.Equal(got, before) {
+	if got := libTree(t, lib); !maps.Equal(got, before) {
 		t.Errorf("library differs after the restore")
 	}
 	// Only the leftover file is still set aside.
@@ -107,7 +107,7 @@ func TestSetAsideRestoreDryRunMovesNothing(t *testing.T) {
 	if len(refs) != 2 {
 		t.Fatalf("set aside: %+v", list.Items)
 	}
-	libBefore, outBefore := testutil.Tree(t, lib), testutil.Tree(t, out)
+	libBefore, outBefore := libTree(t, lib), testutil.Tree(t, out)
 	body := map[string]any{"library": lib, "out": out, "dryRun": true, "items": refs}
 	if got := s.do("POST", "/api/setaside/restore", body, &j); got != http.StatusAccepted {
 		t.Fatalf("restore: %d", got)
@@ -115,7 +115,7 @@ func TestSetAsideRestoreDryRunMovesNothing(t *testing.T) {
 	if j = s.wait(); j.State != stateDone || !j.DryRun || j.Stats.Moved != 2 || j.Stats.Failed != 0 {
 		t.Fatalf("restore job: %+v", j)
 	}
-	if got := testutil.Tree(t, lib); !maps.Equal(got, libBefore) {
+	if got := libTree(t, lib); !maps.Equal(got, libBefore) {
 		t.Errorf("a dry-run restore changed the library")
 	}
 	if got := testutil.Tree(t, out); !maps.Equal(got, outBefore) {

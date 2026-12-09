@@ -339,7 +339,7 @@ func RemoveWith(cfg config.OrganizeConfig, ops *fsops.Ops, patterns []Pattern, o
 		}
 	}
 	a := newApplier(cfg, ops, cands, outcomes)
-	a.ctx = ctx
+	a.ctx, a.action = ctx, "remove"
 	total, moved := 0, 0
 	for _, d := range ds {
 		if d.Pattern >= 0 && !d.Left {
@@ -369,6 +369,7 @@ func RemoveWith(cfg config.OrganizeConfig, ops *fsops.Ops, patterns []Pattern, o
 		log.Infof("Removed %s (%s)", songs[i].Rel, patterns[d.Pattern])
 		a.done(i, dst)
 		a.journalMove(songs[i].Folder, dst)
+		a.recordMove(i, songs[i].Folder, dst)
 	}
 	rep := buildRemoveReport(in)
 	if err := writeReportFiles(cfg, ops, removeReportJSON, removeReportTxt, rep); err != nil {

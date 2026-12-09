@@ -170,12 +170,20 @@ test("organizeRequest other tasks", () => {
   S.f.deep = false;
   assert.equal(A.organizeRequest(false).deep, false);
 
-  for (const task of ["restore", "reports", "originals", "overview", "export"]) {
+  for (const task of ["restore", "reports", "originals", "overview"]) {
     setForm(task, "easy", { library: " /lib ", out: "/out" });
     assert.deepEqual(J(A.organizeRequest(true)), { library: "/lib", out: "" }, task);
     S.mode = "advanced";
     assert.deepEqual(J(A.organizeRequest(true)), { library: "/lib", out: "/out" }, task);
   }
+
+  // The export's tempo option is an advanced option, like -deep of the check.
+  setForm("export", "easy", { library: " /lib ", out: "/out", tempo: true });
+  assert.deepEqual(J(A.organizeRequest(true)), { library: "/lib", out: "", tempo: false });
+  S.mode = "advanced";
+  assert.deepEqual(J(A.organizeRequest(true)), { library: "/lib", out: "/out", tempo: true });
+  S.f.tempo = false;
+  assert.equal(A.organizeRequest(false).tempo, false);
 });
 
 test("etaText", () => {

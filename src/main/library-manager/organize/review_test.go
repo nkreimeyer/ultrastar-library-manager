@@ -457,6 +457,11 @@ func TestApplyCancelFallbackCreatesFolderIsJournaled(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(lib, "A", "a", "y", "song.txt")); err != nil {
 		t.Fatalf("y did not reach its planned target: %v\n%s", err, strings.Join(tree(t, lib), "\n"))
 	}
+	// The fallback move is in y's history, without the temporary name.
+	y := filepath.Join(lib, "A", "a", "y")
+	if h := history(t, y); len(h) != 1 || h[0].From != filepath.Join(lib, "B", "b") || h[0].To != y {
+		t.Errorf("history of y = %+v", h)
+	}
 	if st := runUndo(t, organizeCfg(t, nil, lib, out, false)); st.Failed != 0 {
 		t.Errorf("undo: %+v", st)
 	}

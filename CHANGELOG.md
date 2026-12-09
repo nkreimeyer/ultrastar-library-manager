@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `export -tempo` (in the web UI: "Measure the tempo of each song") adds a "Tempo (BPM)" column with the tempo of the music, measured in each song's audio and matched to the chart's `#BPM` where it fits; the measurements are kept in the media cache (`-no-cache` to measure again).
+- Each song folder can hold a hidden `.library-manager.json` with what the library manager knows about the song: the header tags it removed from the song txt, the tempo the export measured, the result of the last check (`-k`) and the history of its moves (organize, dedupe, add, remove, restoring set-aside items and undo). The file travels with the song folder and is never set aside as a leftover.
+- The song text fixes remove header tags Melody Mania does not know (it warns about every unknown tag); each removed line is kept in the song's `.library-manager.json`. On by default; `-unknown-tags=false` keeps them, and in the web UI's tidy-up it is "Remove tags karaoke programs do not know" (checked by default).
+
+### Changed
+
+- The CSV export's "BPM" column is now called "Chart BPM": `#BPM` sets the note grid of the chart and is usually a multiple of the real tempo, not the tempo itself (the README said a quarter of it, which was wrong).
+- The export with tempo writes the measured tempo into each song's `.library-manager.json`; it changes nothing else in the library.
+
 ## [0.4.2] - 2026-12-02
 
 ### Added

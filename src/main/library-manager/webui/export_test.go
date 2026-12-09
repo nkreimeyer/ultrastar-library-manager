@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nkreimeyer/library-manager/internal/testutil"
+	"github.com/nkreimeyer/library-manager/mediacache"
 )
 
 func TestExport(t *testing.T) {
@@ -71,5 +72,40 @@ func TestExport(t *testing.T) {
 	}
 	if got := s.do("POST", "/api/export", map[string]any{"library": lib, "path": "/tmp/x"}, &e); got != http.StatusBadRequest {
 		t.Errorf("unknown field: %d", got)
+	}
+}
+
+// With tempo, the job measures each song's audio and keeps the result in the media cache.
+func TestExportTempo(t *testing.T) {
+	path := os.Getenv("PATH")
+	s := newTestServer(t)
+	t.Setenv("PATH", path)
+	testutil.RequireFFmpeg(t)
+	base := t.TempDir()
+	lib, out := filepath.Join(base, "lib"), filepath.Join(base, "out")
+	dir := filepath.Join(lib, "Click - Track")
+	expr := "if(lt(mod(t,0.5),0.02),0.8*sin(2*PI*1000*t)*exp(-200*mod(t,0.5)),0)" // 120 BPM
+	testutil.GenerateMediaAt(t, filepath.Join(dir, "song.wav"), "-f", "lavfi", "-i", "aevalsrc=exprs='"+expr+"':s=44100:d=20", "-c:a", "pcm_s16le")
+	testutil.WriteFile(t, filepath.Join(dir, "song.txt"), "#ARTIST:Click\n#TITLE:Track\n#MP3:song.wav\n"+
+		strings.Replace(testutil.NotesTxt("click"), "#BPM:300", "#BPM:240", 1))
+
+	var j Job
+	if got := s.do("POST", "/api/export", exportRequest{Library: lib, Out: out, Tempo: true}, &j); got != http.StatusAccepted {
+		t.Fatalf("export: %d", got)
+	}
+	if j = s.wait(); j.State != stateDone {
+		t.Fatalf("job: %+v", j)
+	}
+	var res exportResult
+	s.do("GET", "/api/job", nil, &struct{ Result *exportResult }{&res})
+	if !res.Tempo || res.Songs != 1 {
+		t.Errorf("result = %+v", res)
+	}
+	disk, err := os.ReadFile(filepath.Join(out, "song_list.csv"))
+	if err != nil || !strings.Contains(string(disk), "Click,Track,,,240,120,") {
+		t.Errorf("file %q, %v", disk, err)
+	}
+	if _, err := os.Stat(filepath.Join(lib, mediacache.FileName)); err != nil {
+		t.Errorf("no media cache: %v", err)
 	}
 }

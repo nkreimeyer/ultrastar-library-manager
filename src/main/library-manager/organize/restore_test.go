@@ -67,6 +67,11 @@ func TestApplyRestoresLibrarySongWhenKeeperMoveFails(t *testing.T) {
 	if text := string(rep.text()); !strings.Contains(text, "[moved back]") {
 		t.Errorf("text report does not show the move back:\n%s", text)
 	}
+	// The history has the way out and back.
+	abba := filepath.Join(lib, "A", "ABBA - SOS")
+	if h := history(t, abba); len(h) != 2 || h[0].From != abba || h[1].To != abba || h[1].From != h[0].To {
+		t.Errorf("history = %+v, want the move to duplicates/ and back", h)
+	}
 	if err := os.Chmod(src, 0o755); err != nil {
 		t.Fatal(err)
 	}

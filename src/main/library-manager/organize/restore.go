@@ -16,6 +16,7 @@ import (
 
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	"github.com/nkreimeyer/library-manager/utils"
 )
 
@@ -351,7 +352,8 @@ func Restore(cfg config.OrganizeConfig, ops *fsops.Ops, refs []RestoreRef, opts 
 			ops.Fail()
 			continue
 		}
-		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		st, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
 			log.Errorf("Restore: %s is not there any more", path)
 			ops.Fail()
 			continue
@@ -380,6 +382,9 @@ func Restore(cfg config.OrganizeConfig, ops *fsops.Ops, refs []RestoreRef, opts 
 		log.Infof("Put back %s", dst)
 		if err := j.moved(path, dst); err != nil {
 			return fmt.Errorf("the move to %s is not in the journal %s, so nothing more is put back: %w", dst, cfg.JournalPath(), err)
+		}
+		if st != nil && st.IsDir() && ref.Section != SectionExtraFiles { // a song folder
+			recordEvent(ops, dst, songmeta.Event{Action: "restore", From: path, To: dst})
 		}
 		// The folders it leaves empty in the output folder are tidied away.
 		root := filepath.Join(cfg.OutDir, ref.Section)

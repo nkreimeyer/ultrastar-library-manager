@@ -20,6 +20,7 @@ import (
 
 	"github.com/nkreimeyer/library-manager/config"
 	"github.com/nkreimeyer/library-manager/fsops"
+	"github.com/nkreimeyer/library-manager/songmeta"
 	"github.com/nkreimeyer/library-manager/songtxt"
 	"github.com/nkreimeyer/library-manager/utils"
 	log "github.com/sirupsen/logrus"
@@ -131,13 +132,14 @@ type Options struct {
 	DuplicateTxts bool                  // move all but the newest song txt of a folder to extra-files/
 	MoveBroken    bool                  // move folders without a txt, without media or without a song txt to invalid/
 	Extensions    bool                  // rename referenced media whose extension does not fit their content (fixExtensions)
+	UnknownTags   bool                  // remove header tags Melody Mania does not know (songtxt.KnownTag), kept in the song's songmeta file
 	Ctx           context.Context       // nil = context.Background(); once done no further folder starts
 	Progress      func(done, total int) // per folder, may be nil
 }
 
 // DefaultOptions returns the options with every step on.
 func DefaultOptions() Options {
-	return Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true, Extensions: true}
+	return Options{Encoding: true, FileTags: true, FillTags: true, DuplicateTxts: true, MoveBroken: true, Extensions: true, UnknownTags: true}
 }
 
 // Run is RunWith with DefaultOptions.
@@ -415,7 +417,11 @@ func updateTxtFile(cfg config.Config, ops *fsops.Ops, col *collector, opts Optio
 	}
 
 	lines := splitLines(decoded.Text)
-	updatedLines, notes, filled := fixTxtLines(lines, rootDir, files, opts)
+	kept, removed := lines, []string(nil)
+	if opts.UnknownTags {
+		kept, removed = dropUnknownTags(lines)
+	}
+	updatedLines, notes, filled := fixTxtLines(kept, rootDir, files, opts)
 	col.addMissing(notes...)
 	content := []byte(strings.Join(updatedLines, ""))
 	needsWrite := !bytes.Equal(content, raw)
@@ -437,6 +443,9 @@ func updateTxtFile(cfg config.Config, ops *fsops.Ops, col *collector, opts Optio
 	if st, err := os.Lstat(txtFile); err == nil && st.Mode()&os.ModeSymlink != 0 {
 		log.Warnf("Not changing %s: it is a symlink, replace it by the file it points to", txtFile)
 		col.addMissing("Song txt is a symlink and needs changes, replace it by the file it points to: " + txtFile)
+		return lines
+	}
+	if len(removed) > 0 && !keepRemovedTags(cfg, ops, rootDir, txtFile, removed) {
 		return lines
 	}
 	changed, err := ops.WriteFileAtomic(txtFile, content)
@@ -920,6 +929,62 @@ func checkDimensionsOfImagesTagged(rootDir string, info SongInfo) (bool, bool, S
 		}
 	}
 	return forceUpdateCover, forceUpdateBackground, info
+}
+
+// dropUnknownTags removes the header lines whose tag Melody Mania does not know
+// (songtxt.KnownTag) from the lines of a song txt and returns the other lines and the
+// removed ones. Only the header is looked at (see headerLen); lines that are no tag line
+// (junk, "#" without ":") stay. A txt of fewer than 3 lines is left alone, as by
+// fixTxtLines.
+func dropUnknownTags(lines []string) (kept, removed []string) {
+	if len(lines) < 3 {
+		return lines, nil
+	}
+	n := headerLen(lines)
+	kept = make([]string, 0, len(lines))
+	for i, line := range lines {
+		if i < n {
+			if key, _, ok := parseTagLine(line); ok && !songtxt.KnownTag(key) {
+				removed = append(removed, line)
+				continue
+			}
+		}
+		kept = append(kept, line)
+	}
+	return kept, removed
+}
+
+// keepRemovedTags records the removed header lines of txtFile in the song folder's
+// metadata file (songmeta) and reports whether the txt may now be written without them. A
+// line recorded before for the same txt is not added again. If the record cannot be
+// written (or the file cannot be read), the txt is left as it is: the tags are never lost.
+func keepRemovedTags(cfg config.Config, ops *fsops.Ops, folder, txtFile string, removed []string) bool {
+	name := filepath.Base(txtFile)
+	stamp := songmeta.Stamp()
+	_, err := songmeta.Update(ops, folder, func(m *songmeta.Meta) bool {
+		changed := false
+		for _, line := range removed {
+			line = strings.TrimRight(line, "\r\n")
+			if slices.ContainsFunc(m.RemovedTags, func(r songmeta.RemovedTag) bool { return r.Txt == name && r.Line == line }) {
+				continue
+			}
+			m.RemovedTags = append(m.RemovedTags, songmeta.RemovedTag{Txt: name, Line: line, Removed: stamp})
+			changed = true
+		}
+		return changed
+	})
+	if err != nil {
+		log.Errorf("Not changing %s: the unknown tags it has could not be kept in %s: %v", txtFile, songmeta.FileName, err)
+		return false
+	}
+	verb := "Removing"
+	if cfg.DryRun {
+		verb = "Would remove"
+	}
+	for _, line := range removed {
+		log.Infof("%s unknown tag %q from %s (kept in %s)", verb, strings.TrimSpace(line), txtFile, songmeta.FileName)
+	}
+	return true
 }
 
 // removeDuplicateTags drops every repetition of a header tag, keeping its LAST line:
