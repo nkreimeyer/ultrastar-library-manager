@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Fixed
 
 - The export's "Tempo (BPM)" no longer reports fast songs with a strong backbeat (rock, punk, fast pop around 160–185 BPM) at half their tempo, nor fast songs with a strong half beat at two thirds of it; earlier measurements are taken again on the next export with tempo.
@@ -196,7 +198,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Modules fixtxt, cleanup, check (`-k`), fixvideos (`-m`) and fixaudio (`-a`) with dry run (`-n`), one output folder and nothing deleted.
 - Release builds for Linux, Windows and macOS.
 
-[Unreleased]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/nkreimeyer/ultrastar-library-manager/compare/v0.4.0...v0.4.1
