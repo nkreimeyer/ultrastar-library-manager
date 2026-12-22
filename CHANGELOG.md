@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The export's "Tempo (BPM)" no longer reports fast songs with a strong backbeat (rock, punk, fast pop around 160–185 BPM) at half their tempo, nor fast songs with a strong half beat at two thirds of it; earlier measurements are taken again on the next export with tempo.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

@@ -9,6 +9,15 @@ import (
 // decaying) on every beat of bpm, and, if offbeats, a quieter 3 kHz click halfway between
 // (eighth notes), over a little deterministic noise.
 func clicks(bpm, sec float64, offbeats bool) []float32 {
+	if offbeats {
+		return subdivided(bpm, sec, 2, 0.4)
+	}
+	return subdivided(bpm, sec, 1, 0)
+}
+
+// subdivided is clicks with div - 1 evenly spaced 3 kHz clicks of the given gain between
+// the beats (div 3: triplets).
+func subdivided(bpm, sec float64, div int, gain float64) []float32 {
 	n := int(sec * SampleRate)
 	s := make([]float32, n)
 	seed := uint32(1)
@@ -26,8 +35,8 @@ func clicks(bpm, sec float64, offbeats bool) []float32 {
 	period := 60 / bpm
 	for at := 0.0; at < sec; at += period {
 		click(at, 1000, 0.8)
-		if offbeats {
-			click(at+period/2, 3000, 0.4)
+		for k := 1; k < div; k++ {
+			click(at+period*float64(k)/float64(div), 3000, gain)
 		}
 	}
 	return s
@@ -56,11 +65,65 @@ func TestAnalyzeClickTracks(t *testing.T) {
 // preferredBPM·√2 (about 170) the half wins. Real songs are estimated in the same octave
 // as long as the onsets do not tell the two apart.
 func TestAnalyzeOctaveByPrior(t *testing.T) {
-	if r := Analyze(clicks(176, 40, true)); !near(r.BPM, 88, 0.01) {
-		t.Errorf("176 BPM: got %.2f, want the half, 88", r.BPM)
+	for _, c := range []struct {
+		bpm, want float64
+		offbeats  bool
+	}{
+		{160, 160, true},
+		{176, 176, false},
+		// The prior alone picks 88 for 176 with off-beats; the dense onsets double it.
+		{176, 176, true},
+		// 176 onsets a minute (2.93 per second) are dense enough, 168 (2.8) are not.
+		{88, 176, true},
+		{84, 84, true},
+		// 192 is above fastMaxBPM, 186 too: the prior's half stays.
+		{96, 96, true},
+		{186, 93, false},
+		{80, 80, false},
+	} {
+		if r := Analyze(clicks(c.bpm, 40, c.offbeats)); !near(r.BPM, c.want, 0.01) {
+			t.Errorf("%g BPM (off-beats %v): got %.2f, want %g", c.bpm, c.offbeats, r.BPM, c.want)
+		}
 	}
-	if r := Analyze(clicks(160, 40, true)); !near(r.BPM, 160, 0.01) {
-		t.Errorf("160 BPM: got %.2f, want 160", r.BPM)
+}
+
+// Strong triplets make 1.5 times the beat fit nearly as well as the beat (the prior
+// otherwise picks 2/3 of a fast song's tempo); weak ones do not, and 1.5T above
+// fastMaxBPM is never taken.
+func TestAnalyzeTriplets(t *testing.T) {
+	for _, c := range []struct {
+		bpm, gain, want float64
+	}{
+		{115, 0.4, 172.5},
+		{100, 0.4, 150},
+		{100, 0.2, 100},
+		{120, 0.4, 120},
+		{125, 0.8, 125},
+	} {
+		if r := Analyze(subdivided(c.bpm, 40, 3, c.gain)); !near(r.BPM, c.want, 0.01) {
+			t.Errorf("%g BPM, triplets at %g: got %.2f, want %g", c.bpm, c.gain, r.BPM, c.want)
+		}
+	}
+}
+
+func TestOnsetDensity(t *testing.T) {
+	env := make([]float64, 1000) // 10 s at 100 per second
+	for i := 5; i < len(env); i += 25 {
+		env[i] = 1 // 4 per second
+	}
+	env[500] = 0.1 // above the mean, below mean + sd: not counted
+	if got := onsetDensity(env, 100); got != 4 {
+		t.Errorf("onsetDensity = %g, want 4", got)
+	}
+	env[6] = 1 // a plateau counts once
+	if got := onsetDensity(env, 100); got != 4 {
+		t.Errorf("plateau: onsetDensity = %g, want 4", got)
+	}
+	if got := onsetDensity(nil, 100); got != 0 {
+		t.Errorf("empty: %g", got)
+	}
+	if got := onsetDensity(env, 0); got != 0 {
+		t.Errorf("fps 0: %g", got)
 	}
 }
 

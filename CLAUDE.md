@@ -153,9 +153,11 @@ src/main/library-manager/     Go module github.com/nkreimeyer/library-manager (g
   tempo/                      the tempo of the music (#BPM is a chart grid, a multiple of it): estimate.go (pure: Analyze =
                               OnsetEnvelope (11025 Hz mono, FFT 1024/hop 128, 36 log bands, spectral flux minus a 1 s mean) +
                               Estimate (autocorrelation, 4 harmonics, log-normal prior at 120 BPM, 50–220 BPM, confidence
-                              < MinConfidence = no tempo; octave errors possible), Snap (#BPM / 1,2,3,4,6,8 within 3 %));
+                              < MinConfidence = no tempo; T doubled if 2T <= 185, score(2T) >= 0.8 score(T) and >= 2.8 strong
+                              onsets/s (onsetDensity: fast songs with a backbeat); then T x 1.5 if 1.5T <= 185 and
+                              score(1.5T) >= 0.7 score(T) (2/3 errors; also shuffle/12/8 songs); octave errors possible), Snap (#BPM / 1,2,3,4,6,8 within 3 %));
                               measure.go: Decode (ffmpeg f32le, first MaxSeconds, Detach, FileFailure/ReadError/SystemError
-                              rules), Measure (through the cache, kind export.tempo/1: the estimate before Snap, or a FileError)
+                              rules), Measure (through the cache, kind export.tempo/2: the estimate before Snap, or a FileError)
   organize/                   organize/dedupe/add: name.go (Bucket, FolderName, NameKey), key.go (SongKey, LooseKey, StripCopySuffix),
                               content.go (ContentHash, union-find joining of groups by content),
                               remove.go (Pattern, ParsePatternFile, planRemove (pure), Remove, remove_plan.json/.txt),
@@ -530,7 +532,7 @@ Same exit codes and leftover-argument rule.
   at Open disables the cache for the same reason, and so does a tool that is found but whose
   `-version` run fails, with a warning; a missing tool still counts as version ""). Kinds carry a version (`probe/1`,
   `check.media/2` (probe result incl. measured duration, or the error message),
-  `check.decode/1` (`-deep`), `fixaudio.peak/3` (with the decoded length and the decoder-damage flag; the highest of the per-graph peaks), `fixvideos.packets/2` (`V:0`), `export.tempo/1`): a change in how a
+  `check.decode/1` (`-deep`), `fixaudio.peak/3` (with the decoded length and the decoder-damage flag; the highest of the per-graph peaks), `fixvideos.packets/2` (`V:0`), `export.tempo/2`): a change in how a
   result is computed bumps the kind. `mediacache.Probe` caches successes (with `Log`) and
   `*mediatools.ProbeError` (rebuilt with a plain `Err` of the same message); never
   `ErrNotRun`, ctx errors, parse errors, tool failures or stopped runs. A failure is only

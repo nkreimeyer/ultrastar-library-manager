@@ -22,7 +22,7 @@ const MaxSeconds = 360
 // KindTempo is the cache kind of Measure's result: the estimate before Snap (which
 // depends on the txt), or the error message of a file ffmpeg cannot decode. Bump it when
 // the estimate changes.
-const KindTempo = "export.tempo/1"
+const KindTempo = "export.tempo/2"
 
 // cached is a KindTempo cache entry.
 type cached struct {
