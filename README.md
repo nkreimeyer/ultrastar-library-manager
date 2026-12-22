@@ -579,6 +579,9 @@ With `-priority` the order of the `-s` flags decides first between the inputs; t
 counts as part of the first `-s`. The library may not exist yet (then `add` is the same as
 organize). `-n`, the report and `-undo` work as for organize.
 
+New to the library? [Adding new songs](docs/adding-songs.md) walks through downloading songs
+(USDB Syncer, ultrastar-es.org) and adding them.
+
 ## Removing songs or artists (`remove`)
 
 ```bash
